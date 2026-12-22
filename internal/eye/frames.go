@@ -1,6 +1,7 @@
 package eye
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -25,6 +26,9 @@ type screenshotCache struct {
 	img            []byte
 	err            error
 	fetching       chan struct{}
+	stillSince     time.Time
+	delay          time.Duration
+	lifetime       context.Context
 }
 
 func (e *Eye) VideoSource() ScreenshotSource { return e.hdmi.source }
@@ -43,21 +47,54 @@ func (e *Eye) HDMI(ctx context.Context) ([]byte, error) {
 }
 
 func (e *Eye) HDMIFrame(ctx context.Context) ([]byte, time.Time, error) {
-	c := &e.hdmi
+	return e.hdmi.get(ctx, time.Time{}, 0)
+}
+
+// NextScreenshot shares a single polling schedule across all viewers of a
+// screenshot-only source. Slow viewers can skip frames. The ordinary snapshot
+// cache remains available for detection, history and action verification.
+func (e *Eye) NextScreenshot(ctx context.Context, after time.Time, period time.Duration) ([]byte, time.Time, error) {
+	return e.hdmi.get(ctx, after, max(period, time.Second/8))
+}
+
+func (c *screenshotCache) get(ctx context.Context, after time.Time, period time.Duration) ([]byte, time.Time, error) {
 	if c.source == nil {
 		return nil, time.Time{}, errors.New("no KVM video source")
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, time.Time{}, err
-	}
-	c.mu.Lock()
-	if time.Since(c.at) < 400*time.Millisecond {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, time.Time{}, err
+		}
+		c.mu.Lock()
+		if period == 0 {
+			if time.Since(c.at) >= 400*time.Millisecond {
+				break
+			}
+		} else {
+			wait := time.Until(c.capturedAt.Add(max(period, c.delay)))
+			if wait <= 0 {
+				break
+			}
+			if !c.capturedAt.After(after) {
+				c.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return nil, time.Time{}, ctx.Err()
+				case <-time.After(wait):
+					continue
+				}
+			}
+		}
 		defer c.mu.Unlock()
 		return c.img, c.capturedAt, c.err
 	}
 	if c.fetching == nil {
 		c.fetching = make(chan struct{})
-		go c.fetch(context.WithoutCancel(ctx))
+		parent := c.lifetime
+		if parent == nil {
+			parent = context.WithoutCancel(ctx)
+		}
+		go c.fetch(parent)
 	}
 	done := c.fetching
 	c.mu.Unlock()
@@ -90,6 +127,21 @@ func (c *screenshotCache) fetch(parent context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, direct := c.source.(FrameSource); !direct {
+		// Poll gently on static screens, slow devices and lost signals.
+		// A changed picture immediately restores the requested cadence.
+		if err != nil {
+			c.delay = min(5*time.Second, max(500*time.Millisecond, 2*c.delay))
+			c.stillSince = time.Time{}
+		} else {
+			c.delay = min(2*time.Second, time.Since(capturedAt)*5/4)
+			if c.stillSince.IsZero() || !bytes.Equal(img, c.img) {
+				c.stillSince = capturedAt
+			} else if time.Since(c.stillSince) > 2*time.Second {
+				c.delay = max(c.delay, 500*time.Millisecond)
+			}
+		}
+	}
 	c.img, c.err, c.at, c.capturedAt = img, err, time.Now(), capturedAt
 	close(c.fetching)
 	c.fetching = nil

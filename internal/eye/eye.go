@@ -71,7 +71,12 @@ func New(cam FrameSource, video ScreenshotSource, opts Options, log *slog.Logger
 
 // Run detects the screen periodically until ctx ends.
 func (e *Eye) Run(ctx context.Context) {
-	go e.Display.Run(ctx)
+	e.hdmi.mu.Lock()
+	e.hdmi.lifetime = ctx
+	e.hdmi.mu.Unlock()
+	var wg sync.WaitGroup
+	wg.Go(func() { e.Display.Run(ctx) })
+	defer wg.Wait()
 	if !e.HasScreen() {
 		return
 	}

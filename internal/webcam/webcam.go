@@ -142,6 +142,12 @@ func (c *Camera) Frame() ([]byte, time.Time, error) {
 
 // Next waits for a frame newer than seq and returns it with its sequence.
 func (c *Camera) Next(ctx context.Context, seq uint64) ([]byte, uint64, error) {
+	img, _, n, err := c.NextFrame(ctx, seq)
+	return img, n, err
+}
+
+// NextFrame includes the capture time of this exact sequence for live metrics.
+func (c *Camera) NextFrame(ctx context.Context, seq uint64) ([]byte, time.Time, uint64, error) {
 	wait := 10 * time.Second
 	if seq == 0 && c.Kind() == "vdo" {
 		wait = 30 * time.Second
@@ -151,18 +157,21 @@ func (c *Camera) Next(ctx context.Context, seq uint64) ([]byte, uint64, error) {
 	for {
 		c.mu.Lock()
 		if c.seq > seq && c.frame != nil && time.Since(c.at) <= 5*time.Second {
-			f, s := c.frame, c.seq
+			f, at, s := c.frame, c.at, c.seq
 			c.mu.Unlock()
-			return f, s, nil
+			return f, at, s, nil
 		}
 		ch := c.changed
 		c.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, seq, ctx.Err()
+			return nil, time.Time{}, seq, ctx.Err()
 		case <-ch:
 		case <-timer.C:
-			return nil, seq, fmt.Errorf("%s: no frame for %s", c.Kind(), wait)
+			return nil, time.Time{}, seq, fmt.Errorf("%s: no frame for %s", c.Kind(), wait)
 		}
 	}
 }
+
+// Matches lets a connection probe reuse a receiver without exposing its URL.
+func (c *Camera) Matches(cfg Config) bool { return c.cfg == cfg }
