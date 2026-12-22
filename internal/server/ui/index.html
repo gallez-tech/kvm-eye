@@ -647,7 +647,7 @@ function addAct(ev, fresh) {
   while (actList.children.length > 150) actList.lastChild.remove();
   if (fresh && ev.source === "mcp") {
     const b = $("agentBanner");
-    b.textContent = `Agent ${ev.client ? "(" + ev.client + ") " : ""}is working: ${ev.tool} ${argText(ev.args).slice(0, 80)}`;
+    b.textContent = `${ev.client || "MCP agent"} · ${ev.tool} · ${ev.error ? "Failed" : "Completed"}`;
     b.classList.add("on");
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => b.classList.remove("on"), 10000);
   }
