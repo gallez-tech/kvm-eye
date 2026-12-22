@@ -542,6 +542,12 @@ void kve_locate(const unsigned char* scene, int slen, const unsigned char* ref, 
 	}
 }
 
+static bool constant_image(const cv::Mat& img) {
+	double low, high;
+	cv::minMaxLoc(img, &low, &high);
+	return low == high;
+}
+
 static void compare_gray(cv::Mat A, cv::Mat B, float* ncc, float* edge, char* err) {
 	if (A.empty() || B.empty()) {
 		set_err(err, "cannot decode image");
@@ -550,6 +556,15 @@ static void compare_gray(cv::Mat A, cv::Mat B, float* ncc, float* edge, char* er
 	cv::Size sz(320, 180);
 	cv::resize(A, A, sz, 0, 0, cv::INTER_AREA);
 	cv::resize(B, B, sz, 0, 0, cv::INTER_AREA);
+	// Normalized correlation is undefined for a constant template and
+	// OpenCV reports a perfect match. Compare solid frames by brightness
+	// before equalization, using the display monitor's 24-level tolerance.
+	bool flatA = constant_image(A), flatB = constant_image(B);
+	if (flatA || flatB) {
+		bool same = flatA && flatB && std::abs(A.at<uchar>(0, 0) - B.at<uchar>(0, 0)) <= 24;
+		*ncc = *edge = same ? 1.f : 0.f;
+		return;
+	}
 	cv::equalizeHist(A, A);
 	cv::equalizeHist(B, B);
 	cv::Mat ea, eb;
@@ -564,6 +579,7 @@ static void compare_gray(cv::Mat A, cv::Mat B, float* ncc, float* edge, char* er
 		for (double sc = 1.0; sc >= 0.76; sc -= 0.04) {
 			cv::Mat t, res;
 			cv::resize(small, t, cv::Size(), sc, sc, cv::INTER_AREA);
+			if (constant_image(t)) continue;
 			cv::matchTemplate(big, t, res, cv::TM_CCOEFF_NORMED);
 			double mx;
 			cv::minMaxLoc(res, nullptr, &mx);
@@ -572,7 +588,12 @@ static void compare_gray(cv::Mat A, cv::Mat B, float* ncc, float* edge, char* er
 		return m;
 	};
 	*ncc = (float)std::max(best(A, B), best(B, A));
-	*edge = (float)std::max(best(ea, eb), best(eb, ea));
+	bool noEdgesA = constant_image(ea), noEdgesB = constant_image(eb);
+	if (noEdgesA || noEdgesB) {
+		*edge = noEdgesA && noEdgesB ? *ncc : 0.f;
+	} else {
+		*edge = (float)std::max(best(ea, eb), best(eb, ea));
+	}
 }
 
 void kve_warp(const unsigned char* jpg, int len, const float* pts, int w, int h, int quality, kve_buf* out,
