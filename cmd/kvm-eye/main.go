@@ -49,7 +49,7 @@ Flags (also from the environment):
 type config struct {
 	calibrationDir                                           string
 	history                                                  time.Duration
-	video, input, ffmpeg                                     string
+	video, input, ffmpeg, vdoInterface                       string
 	maxUploadBytes                                           int64
 	listen, jetkvm, tokenFile, authFile, device, size, model string
 	fps                                                      int
@@ -76,6 +76,7 @@ func flags(name string) (*flag.FlagSet, *config) {
 	fs.StringVar(&c.video, "kvm-video", "", "KVM video: V4L2 path, JPEG/MJPEG URL, VDO.Ninja viewer link, or none (KVM_EYE_KVM_VIDEO, default JetKVM)")
 	fs.StringVar(&c.input, "kvm-input", env("KVM_EYE_KVM_INPUT", ""), "HTTP input base URL, e.g. http://host/api/input (default JetKVM)")
 	fs.StringVar(&c.ffmpeg, "ffmpeg", env("KVM_EYE_FFMPEG", "ffmpeg"), "FFmpeg executable for VDO.Ninja")
+	fs.StringVar(&c.vdoInterface, "vdo-interface", env("KVM_EYE_VDO_INTERFACE", ""), "restrict VDO.Ninja WebRTC candidates to a local interface, e.g. eth0")
 	fs.StringVar(&c.jetkvm, "jetkvm", env("KVM_EYE_JETKVM", ""), "JetKVM address, e.g. 192.168.1.50; empty for none (KVM_EYE_JETKVM)")
 	fs.StringVar(&c.tokenFile, "token-file", env("KVM_EYE_TOKEN_FILE", home+"/.config/kvm-eye/jetkvm.token"), "file with the JetKVM API token; JETKVM_TOKEN wins (KVM_EYE_TOKEN_FILE)")
 	fs.StringVar(&c.authFile, "auth-file", env("KVM_EYE_AUTH_FILE", ""), "file with a token required by the web UI and /mcp (KVM_EYE_AUTH_FILE)")
@@ -183,7 +184,7 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 		if f := feeds[device]; f != nil {
 			return f, nil
 		}
-		f := webcam.New(webcam.Config{Device: device, Width: w, Height: h, FPS: c.fps, FFmpeg: c.ffmpeg}, log)
+		f := webcam.New(webcam.Config{Device: device, Width: w, Height: h, FPS: c.fps, FFmpeg: c.ffmpeg, VDOInterface: c.vdoInterface}, log)
 		if err := f.Validate(); err != nil {
 			return nil, err
 		}

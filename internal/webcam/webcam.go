@@ -17,11 +17,12 @@ import (
 
 // Config selects the camera and its format.
 type Config struct {
-	Device string // /dev/video0, HTTP(S) URL or vdo:streamID
-	FFmpeg string
-	Width  int // 1920
-	Height int // 1080
-	FPS    int // 30
+	Device       string // /dev/video0, HTTP(S) URL or vdo:streamID
+	FFmpeg       string
+	VDOInterface string // optional local interface for WebRTC candidates
+	Width        int    // 1920
+	Height       int    // 1080
+	FPS          int    // 30
 }
 
 // Camera runs the capture loop and shares the latest JPEG frame.

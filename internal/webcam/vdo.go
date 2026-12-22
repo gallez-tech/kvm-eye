@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os/exec"
 	"strings"
@@ -58,7 +59,7 @@ func (c *Camera) ffmpeg() (string, error) {
 	return path, nil
 }
 
-func viewerOptions(u *url.URL) (vdoninja.Options, error) {
+func (c *Camera) viewerOptions(u *url.URL) (vdoninja.Options, error) {
 	q := u.Query()
 	opts := vdoninja.Options{Salt: q.Get("salt"), ViewRetryInterval: 10 * time.Second}
 	if opts.Salt == "" {
@@ -92,6 +93,16 @@ func viewerOptions(u *url.URL) (vdoninja.Options, error) {
 		}
 		opts.Host = host
 	}
+	if name := c.cfg.VDOInterface; name != "" {
+		iface, err := net.InterfaceByName(name)
+		if err != nil {
+			return opts, fmt.Errorf("VDO.Ninja interface %q: %w", name, err)
+		}
+		var se webrtc.SettingEngine
+		se.SetIncludeLoopbackCandidate(iface.Flags&net.FlagLoopback != 0)
+		se.SetInterfaceFilter(func(candidate string) bool { return candidate == name })
+		opts.API = webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	}
 	return opts, nil
 }
 
@@ -100,7 +111,7 @@ func (c *Camera) receiveVDO(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	opts, err := viewerOptions(u)
+	opts, err := c.viewerOptions(u)
 	if err != nil {
 		return err
 	}

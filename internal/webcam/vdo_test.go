@@ -24,7 +24,7 @@ func TestViewerOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := viewerOptions(u)
+	o, err := c.viewerOptions(u)
 	if err != nil || o.Password != "one two" || o.Salt != "example.org" || o.Host != "wss://signal.example.org" || u.Query().Get("room") != "lab" {
 		t.Fatal("incorrect viewer settings", err)
 	}
@@ -33,9 +33,17 @@ func TestViewerOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err = viewerOptions(u)
-	if err != nil || !o.NoPassword || o.Salt != "vdo.ninja" {
+	o, err = c.viewerOptions(u)
+	if err != nil || !o.NoPassword || o.Salt != "vdo.ninja" || o.API != nil {
 		t.Fatal("incorrect passwordless settings")
+	}
+	c.cfg.VDOInterface = "missing-vdo-interface"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), c.cfg.VDOInterface) {
+		t.Fatal("missing interface should fail at startup", err)
+	}
+	c.cfg.Device = "/dev/video0"
+	if err := c.Validate(); err != nil {
+		t.Fatal("VDO.Ninja interface affected local camera", err)
 	}
 }
 
@@ -66,11 +74,17 @@ func TestReceiver(t *testing.T) {
 			}
 			srv := httptest.NewServer(signalserver.New())
 			defer srv.Close()
-			opts := vdoninja.Options{Host: "ws" + strings.TrimPrefix(srv.URL, "http"), Password: "test password", TURN: vdoninja.TURNDisabled, STUNServers: []string{}}
-			var se webrtc.SettingEngine
-			se.SetIncludeLoopbackCandidate(true)
-			se.SetInterfaceFilter(func(name string) bool { return name == "lo" })
-			opts.API = webrtc.NewAPI(webrtc.WithSettingEngine(se))
+			c := New(Config{Device: "https://vdo.ninja/?view=cam&password=test+password", VDOInterface: "lo"}, slog.Default())
+			u, err := c.viewer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts, err := c.viewerOptions(u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.Host = "ws" + strings.TrimPrefix(srv.URL, "http")
+			opts.TURN, opts.STUNServers = vdoninja.TURNDisabled, []string{}
 			pub := vdoninja.New(opts)
 			defer pub.Disconnect()
 			if err := pub.Connect(ctx); err != nil {
@@ -87,7 +101,6 @@ func TestReceiver(t *testing.T) {
 			if _, err = pub.Publish(ctx, []webrtc.TrackLocal{track}, vdoninja.PublishOptions{StreamID: "cam", Room: room}); err != nil {
 				t.Fatal(err)
 			}
-			c := New(Config{Device: "vdo:cam"}, slog.Default())
 			changed := c.changed
 			done := make(chan error, 1)
 			go func() { done <- c.view(ctx, "cam", room, opts) }()

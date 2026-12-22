@@ -41,7 +41,7 @@ func (c *Camera) Validate() error {
 		if err != nil {
 			return err
 		}
-		if _, err = viewerOptions(u); err != nil {
+		if _, err = c.viewerOptions(u); err != nil {
 			return err
 		}
 		_, err = c.ffmpeg()

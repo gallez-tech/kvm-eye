@@ -206,6 +206,11 @@ check the SDK's STUN and TURN defaults as well. Snapshot mode waits up to
 30 seconds for an initial frame. Continuous capture retries after a
 disconnect or a 15-second decoder stall.
 
+On hosts with many virtual network interfaces, WebRTC setup can take long
+enough to time out. Use `-vdo-interface eth0` with the name of the interface
+that can reach the publisher. This limits local candidates for both VDO.Ninja
+feeds. Signaling and the SDK's STUN and TURN settings stay unchanged.
+
 ### Input contract
 
 `-kvm-input` replaces normal keyboard and mouse delivery. The controller
@@ -241,6 +246,7 @@ kvm-eye snapshot -jetkvm 192.168.1.50 screen screen.jpg  # hdmi|webcam|screen|ov
 | `-kvm-video` | `KVM_EYE_KVM_VIDEO` | JetKVM screenshot if configured |
 | `-kvm-input` | `KVM_EYE_KVM_INPUT` | JetKVM input if configured |
 | `-ffmpeg` | `KVM_EYE_FFMPEG` | `ffmpeg` on PATH |
+| `-vdo-interface` | `KVM_EYE_VDO_INTERFACE` | automatic WebRTC interface selection |
 | `-webcam` | `KVM_EYE_WEBCAM` | `/dev/video0` |
 | `-size`, `-fps` | `KVM_EYE_SIZE` | `1920x1080`, 30 |
 | `-model` | `KVM_EYE_MODEL` | `~/.local/share/kvm-eye/models/yolo11n.onnx` |
