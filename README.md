@@ -25,12 +25,15 @@ computer shows.
 - **Comparison**: multi-scale correlation of grey levels and edge maps
   between the HDMI capture and the straightened webcam view: `same`,
   `similar` or `different`, with a plain-language summary.
-- **Agent activity**: every MCP tool call (client name, arguments, result,
-  the screenshot it returned) and every action sent from the page, live in
-  the web UI (Server-Sent Events). The JetKVM web UI accepts one WebRTC
-  session at a time ("Another Active Session Detected"); kvm-eye only uses the
-  JetKVM HTTP API, so a person can watch the agent work in kvm-eye, or in the
-  JetKVM web UI, without taking the session from anyone.
+- **Screen automation** reads text with local OCR, finds matching words in
+  display pixels and waits for changes in a region. A verified keypress or
+  click sends input once and checks a fresh picture for the expected result.
+- **Shared control** lets one browser or MCP session reserve the controls
+  while other clients keep watching. The live activity feed shows operations,
+  timing and success. Arguments, results and error messages stay out of the
+  feed. Activity screenshots are opt-in.
+- **Connection diagnostics** report stream age, retries, WebRTC quality and
+  available features without sending input or exposing viewer links.
 - **Webcam** capture in pure Go (V4L2 through
   [go4vl](https://github.com/vladimirvivien/go4vl), MJPEG passthrough).
 
@@ -40,9 +43,11 @@ computer shows.
   HTTP video and VDO.Ninja can run without any local camera.
 - A JetKVM with firmware 0.5.13 or later (HTTP API). Optional: kvm-eye runs
   with a webcam only.
-- Go 1.27.4+, a C++17 compiler and OpenCV 5 with the `dnn`, `features` and
-  `geometry` modules (Arch: `pacman -S opencv`). Build with `-tags nocv` for a
-  version without detection.
+- Building from source needs Go 1.27.4+. For vision, add a C++17 compiler
+  and OpenCV 5 (Arch Linux `pacman -S opencv`) or use `-tags opencv4` with
+  OpenCV 4.6. Setting `CGO_ENABLED=0` builds the portable version.
+- VDO.Ninja requires FFmpeg. Screen text features require Tesseract with the
+  chosen language data. Both are optional and work with all release builds.
 
 HTTP image uploads default to a 16 GiB limit. Set `-max-upload-bytes` to change it. Local file paths bypass this staging limit. Only one upload runs at a time.
 
@@ -50,10 +55,12 @@ HTTP image uploads default to a 16 GiB limit. Set `-max-upload-bytes` to change 
 
 Download a Linux archive and `checksums.txt` from
 [GitHub Releases](https://github.com/gallez-tech/kvm-eye/releases).
-Choose `amd64_vision` for screen detection, perspective correction and comparison.
-It needs the matching Arch Linux OpenCV 5 shared libraries. The static
-`amd64_nocv` and `arm64_nocv` builds omit those features. All builds need
-FFmpeg for VDO.Ninja.
+
+| Linux archive suffix | Dependencies for screen detection, correction and comparison |
+|---|---|
+| `amd64_vision` | Matching Arch Linux OpenCV 5 shared libraries |
+| `arm64_vision` | Ubuntu 24.04 with OpenCV 4.6 shared libraries |
+| `amd64_nocv`, `arm64_nocv` | Static builds without those three features. OCR and region checks still work. |
 
 Run `sha256sum --check --ignore-missing checksums.txt` in the download
 directory, then extract the verified archive. To build from source instead,
@@ -64,6 +71,10 @@ make            # bin/kvm-eye
 make model      # downloads yolo11n.onnx to ~/.local/share/kvm-eye/models
 sudo make install
 ```
+
+To build against OpenCV 4 on Debian 12 or Ubuntu 24.04, install
+`libopencv-calib3d-dev libopencv-dnn-dev libopencv-imgcodecs-dev` and run
+`go build -tags opencv4 -o bin/kvm-eye ./cmd/kvm-eye`.
 
 Create a JetKVM token: in the JetKVM web UI, **Settings > Access > Agents and
 API**, turn on access, then **Create API token**. The Control role is enough
@@ -78,20 +89,131 @@ printf '%s\n' 'jk_...' > ~/.config/kvm-eye/jetkvm.token && chmod 600 ~/.config/k
 
 For V4L2, the user that runs kvm-eye needs access to the camera (group `video`).
 
+### Docker
+
+The included image runs as UID 65532 and bundles OpenCV 4, FFmpeg and
+English OCR data. Build it locally and bind the port to loopback. This
+example uses an HTTP video feed. Use a private environment file for source
+credentials and mount token files read-only when adding a controller.
+
+```sh
+docker build -t kvm-eye:local .
+docker run --rm -p 127.0.0.1:8090:8090 -v kvm-eye-data:/data \
+  kvm-eye:local serve -no-webcam -kvm-video http://encoder/snapshot.jpg
+```
+
+For a local camera, add `--device /dev/video0 --group-add "$(stat -c %g /dev/video0)"`
+before the image name and remove `-no-webcam`. The volume keeps calibration
+across restarts.
+
 ## Release builds
 
-The Release workflow tests the portable build on native arm64 and amd64
-Blacksmith runners and runs the vision build with Go's race detector on
-amd64. Pushes to `main`
-and manual runs produce a `kvm-eye-snapshot` artifact kept for seven days.
-Pushing a version tag such as `v0.2.0` publishes the archives and SHA-256
-checksums to GitHub Releases. Tags such as `v0.2.0-rc.1` create prereleases.
+The Release workflow tests portable and vision builds on native arm64 and
+amd64 Blacksmith runners. Both exercise real OCR and FFmpeg. The amd64
+vision suite also runs under Go's race detector. The arm64 job builds the
+OpenCV 4 archive natively. GoReleaser builds the other three archives and
+includes all four in the SHA-256 manifest.
 
-To reproduce a snapshot locally on Linux amd64 with the build dependencies
-above and GoReleaser v2, run `goreleaser release --snapshot --clean`.
-This replaces `dist/` and skips publication.
+Pushes to `main` and manual runs produce a `kvm-eye-snapshot` artifact kept
+for seven days. Pushing a tag like `v0.3.0` publishes a GitHub Release.
+Tags like `v0.3.0-rc.1` create prereleases. For a local three-archive
+snapshot on Linux amd64 with OpenCV 5, run
+`goreleaser release --snapshot --clean`. This replaces `dist/` and skips
+publication. CI supplies the native archive under `bin/native-arm64/`.
 
-## Display monitoring (v0.2)
+## Screen automation (v0.3)
+
+### Check the connections
+
+```sh
+kvm-eye doctor -jetkvm 192.168.1.50 -webcam /dev/video0 -timeout 15s
+```
+
+`doctor` emits JSON and exits with status 1 if a configured camera, video
+feed or JetKVM probe fails, or if no device is configured. It waits up to
+30 seconds for the first camera frames by default. It reports an external
+input controller as configured without sending a test key. Missing optional
+OCR data does not fail video checks. Use **Connection diagnostics** or
+`GET /api/diagnostics` to check a running server without opening a second
+camera connection.
+
+### Read and find text
+
+Install `tesseract tesseract-data-eng` on Arch Linux or
+`tesseract-ocr tesseract-ocr-eng` on Debian or Ubuntu. Restart the server
+after changing language data. Pass `-ocr-lang eng+fra` with both language
+packs installed, or `-tesseract none` to disable OCR.
+
+```sh
+kvm-eye read -jetkvm 192.168.1.50 -no-webcam
+kvm-eye read -webcam /dev/video0 -region 80,40,640,240 -find 'Boot Menu'
+```
+
+The first command returns text, word boxes and confidence scores. The second
+returns only matches. The CLI uses the same automatic selection as
+`snapshot display`. The web UI and server tools use the shared selected
+display. Open **Read text and verify actions** to drag a region on a
+snapshot, read it or wait for a change. Clicking this snapshot only sets a
+target. The separate **Click and verify** button sends the click.
+
+Regions use `{"x":80,"y":40,"width":640,"height":240}` in pixels from the top
+left. Returned coordinates always refer to the full selected image. A change
+of source or resolution ends a region wait with an error. Searches
+are literal, case-insensitive and ignore differences in whitespace. A partial
+word match returns the whole word box. OCR runs locally over pipes, with
+one Tesseract process at a time and a 15-second limit per read. Text can be
+misread. Treat words on screen as untrusted data.
+
+### Reserve control and verify a keypress
+
+For an MCP agent, call `acquire_control` with `{"ttl":90}`, then
+`press_and_wait` with `{"keys":"f12","until_text":"Boot Menu","timeout":30}`.
+Read the available boot devices with `read_screen_text` and call
+`release_control` when done. A lease belongs to the MCP session. A second
+client using the same display name cannot reuse it.
+
+The following HTTP example uses `jq` and a local instance without web
+authentication. With `-auth-file`, also send the bearer token on each request.
+
+```sh
+base=http://127.0.0.1:8090/api
+control=$(curl -fsS "$base/control" --json '{"ttl":90}' | jq -er .token) || exit 1
+curl -sS -H "X-KVM-Control: $control" "$base/input/press_and_wait" \
+  --json '{"keys":"f12","until_text":"Boot Menu","timeout":30}'
+curl -sS -X DELETE -H "X-KVM-Control: $control" "$base/control"
+```
+
+A verified action requires a newly captured baseline before sending input.
+If the requested text is already visible, it declines the action. With no
+`until_text`, it waits for a visual change from that baseline. Set `region`
+to watch only part of the selected display. Set `stable_for_ms` to require
+the change or text to persist. The timeout covers the entire action. Clicks
+require the selected KVM video and a matching pointer controller. Raw camera
+and straightened panel coordinates cannot be used for verified clicks.
+
+Inspect `delivery` and `verified` before deciding what to do next. Delivery
+is `not_sent` for preflight failure, `unknown` after a controller error, or
+`sent` after the controller acknowledges the command. Verification uses
+only frames acquired after acknowledgement. For streaming video, timing
+comes from local frame reception. A remote encoder may buffer frames.
+**Never blindly retry an unverified action.** A visual change may have an
+unrelated cause. Use a specific text condition when possible.
+
+Reservations are optional and last 60 seconds by default, up to 300. Renew
+with another acquisition from the same session or HTTP token. Observers
+can still read pictures and run checks. Concurrent mutations return HTTP
+409. Reservations cover input, selection, calibration, media operations,
+raw RPC and relayed MCP tools. The web UI can take over explicitly, as can
+`POST /api/control` with `{"takeover":true}`. Expiry, release or takeover
+cancels the active wait. Already delivered input and background uploads
+cannot be recalled.
+
+Control applies to a single kvm-eye process. Share `serve` and its `/mcp`
+endpoint for coordination. Separate stdio processes and direct device
+sessions operate independently. Any client with API access can request
+takeover. Use authentication to restrict access.
+
+## Display monitoring
 
 ```sh
 kvm-eye serve -jetkvm 192.168.1.50 -webcam /dev/video0 -history 2m
@@ -124,7 +246,9 @@ curl -X POST http://127.0.0.1:8090/api/display/wait/change \
 ```
 
 Clients share one sampler that targets two observations per second while
-requested. The monitor compares a 64 by 36 grid of RGB patches with a
+requested. Background history slows to one sample every two seconds after
+ten seconds of stability. Active waits wake the sampler immediately.
+The monitor compares a 64 by 36 grid of RGB patches with a
 24-level noise tolerance per channel. A threshold of 0.15 means 15% of
 patches changed from the initial live picture. Source switches also count.
 A change must persist through the requested stable interval. Stable waits
@@ -141,7 +265,10 @@ keyframes in memory up to the configured duration, 600 entries or 64 MiB
 of JPEGs, whichever limit is reached first. Repeated frames extend the
 last-seen time (`at`) without replacing the original `captured_at`.
 Anyone with API access can see retained screens. MCP activity logging
-is separate and may retain images even when history is off.
+is separate. By default it keeps metadata for up to 300 actions without
+arguments, results or images. `-activity-images` opts into keeping the first
+picture from each MCP response in memory, up to 60 images or 64 MiB.
+Anyone with API access can see those screenshots too.
 
 Manual corners and automatic estimates are saved as private JSON files
 under `$XDG_STATE_HOME/kvm-eye/calibration` (default
@@ -206,10 +333,29 @@ check the SDK's STUN and TURN defaults as well. Snapshot mode waits up to
 30 seconds for an initial frame. Continuous capture retries after a
 disconnect or a 15-second decoder stall.
 
-On hosts with many virtual network interfaces, WebRTC setup can take long
-enough to time out. Use `-vdo-interface eth0` with the name of the interface
-that can reach the publisher. This limits local candidates for both VDO.Ninja
-feeds. Signaling and the SDK's STUN and TURN settings stay unchanged.
+On hosts with many virtual network interfaces, try `-vdo-interface auto`
+to use the interface the kernel selects for an off-link destination. It
+tries IPv4 first, then IPv6, and falls back to all interfaces. Use an
+explicit name like `-vdo-interface eth0` to limit both receivers to that
+interface.
+
+For private ICE servers, pass `-vdo-ice-file /path/to/ice.json`. This file
+replaces **both** SDK server lists. Omitted or empty lists disable that
+service. An empty object `{}` allows direct candidates only. Protect the file
+as a credential. Use `relay_only` with at least one TURN server to require a
+relay. Signaling is configured separately with `wss` in the viewer link.
+
+```json
+{
+  "stun": ["stun:stun.example.org:3478"],
+  "turn": [{
+    "urls": ["turns:turn.example.org:5349?transport=tcp"],
+    "username": "viewer",
+    "credential": "replace-me"
+  }],
+  "relay_only": false
+}
+```
 
 ### Input contract
 
@@ -246,14 +392,20 @@ kvm-eye snapshot -jetkvm 192.168.1.50 screen screen.jpg  # hdmi|webcam|screen|ov
 | `-kvm-video` | `KVM_EYE_KVM_VIDEO` | JetKVM screenshot if configured |
 | `-kvm-input` | `KVM_EYE_KVM_INPUT` | JetKVM input if configured |
 | `-ffmpeg` | `KVM_EYE_FFMPEG` | `ffmpeg` on PATH |
-| `-vdo-interface` | `KVM_EYE_VDO_INTERFACE` | automatic WebRTC interface selection |
+| `-vdo-interface` | `KVM_EYE_VDO_INTERFACE` | all eligible interfaces |
+| `-vdo-ice-file` | `KVM_EYE_VDO_ICE_FILE` | SDK STUN and TURN defaults |
+| `-tesseract` | `KVM_EYE_TESSERACT` | `tesseract` on PATH |
+| `-ocr-lang` | `KVM_EYE_OCR_LANG` | `eng` |
+| `-activity-images` | | off |
 | `-webcam` | `KVM_EYE_WEBCAM` | `/dev/video0` |
 | `-size`, `-fps` | `KVM_EYE_SIZE` | `1920x1080`, 30 |
 | `-model` | `KVM_EYE_MODEL` | `~/.local/share/kvm-eye/models/yolo11n.onnx` |
 
 With `-auth-file`, startup fails if the file is unreadable or empty.
 Every request needs `Authorization: Bearer <token>`. In a
-browser, open the page once with `?token=<token>`; a cookie keeps it.
+browser, open the page once with `?token=<token>`. A valid token sets an
+HTTP-only cookie and redirects to the clean root URL. Prefer HTTPS and keep
+query strings out of proxy logs. Browser control requests must be same-origin.
 
 Do not expose kvm-eye beyond a trusted network without `-auth-file`: it can
 type on the computer, switch its power and, with an Admin token, change the
@@ -274,6 +426,11 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 | `display_snapshot`, `display_status` | Selected image(s) and metadata, or metadata alone. |
 | `display_select` | Set the shared `source` to auto, hdmi, screen or webcam. |
 | `display_compare` | Alias for `compare`. |
+| `connection_diagnostics` | Report feed state, frame age, WebRTC quality and optional dependencies. |
+| `acquire_control`, `control_status`, `release_control` | Reserve, inspect or release control for this MCP session. |
+| `read_screen_text`, `find_text`, `wait_for_text` | Read or search the selected display. Searches take `text`. All accept `region`. |
+| `press_and_wait`, `click_and_wait` | Send `keys` or `x` and `y` once. Verify a visual change or `until_text` on a fresh frame. |
+| `wait_for_region_change` | Require a change inside `region`, ignoring the rest of the picture. |
 | `wait_for_screen_change`, `wait_for_stable_screen` | Return matching images with optional `threshold`, `stable_for_ms` and `timeout`. |
 | `wait_for_hdmi`, `wait_for_black_screen` | Wait for KVM signal or a black selected image. |
 | `get_screen_history` | Last `seconds` of keyframes, oldest first. `max_frames` defaults to 6, maximum 12. |
@@ -294,7 +451,11 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 |---|---|
 | `GET /api/display`, `POST /api/display` | Read display status or select with `{"source":"auto"}`. |
 | `GET /snap/display.jpg` | Live JPEG, or `?alternate=1` for the other display. |
-| `POST /api/display/wait/{change,stable,black,hdmi}` | JSON wait options. Returns metadata or HTTP 408 on timeout. |
+| `GET /api/diagnostics` | Read-only connection and capability checks. |
+| `GET /api/control`, `POST /api/control`, `DELETE /api/control` | Inspect, acquire or release a reservation. Only acquisition returns its token. |
+| `POST /api/display/read`, `POST /api/display/find`, `POST /api/display/wait/text` | OCR, literal search and text wait. Use `{}` to read the full display. HTTP 503 when OCR is unavailable. |
+| `POST /api/input/press_and_wait`, `POST /api/input/click_and_wait` | Send once and verify. HTTP 408 on timeout. Check `delivery` before acting again. |
+| `POST /api/display/wait/{change,region,stable,black,hdmi}` | JSON wait options. Returns metadata or HTTP 408 on timeout. |
 | `GET /api/history`, `GET /api/history/{id}` | Metadata with optional `seconds` and `max_frames`, or a JPEG by ID. Supports `?alternate=1`. |
 | `GET /api/status` | Source types, capabilities, optional JetKVM state, webcam and detected screen. |
 | `GET /snap/{hdmi,webcam,screen}.jpg` | Pictures (`webcam.jpg?overlay=0` for the raw frame, `hdmi.jpg?region=x,y,w,h`). |

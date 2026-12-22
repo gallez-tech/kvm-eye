@@ -2,7 +2,7 @@
 
 // OpenCV helpers for kvm-eye: screen detection (contours, brightness, YOLO),
 // feature matching against a reference frame, perspective warp, comparison.
-// Built against OpenCV 5 (modules core, imgproc, imgcodecs, dnn, features, geometry).
+// OpenCV 5 moved the feature and homography APIs to new modules.
 
 #include "vision.h"
 
@@ -10,8 +10,13 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/dnn.hpp>
+#if CV_VERSION_MAJOR >= 5
 #include <opencv2/features.hpp>
 #include <opencv2/geometry.hpp>
+#else
+#include <opencv2/features2d.hpp>
+#include <opencv2/calib3d.hpp>
+#endif
 
 #include <algorithm>
 #include <cmath>

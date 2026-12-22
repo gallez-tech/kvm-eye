@@ -1,14 +1,18 @@
 //go:build cgo && !nocv
 
 // Package vision finds a computer screen in a camera frame and compares it
-// with the HDMI capture. It wraps a small C++ layer over OpenCV 5
+// with the HDMI capture. It wraps a small C++ layer over OpenCV
 // (contours, brightness, ORB features, perspective warp) and runs YOLO
 // (Ultralytics v8/11 ONNX export) through the OpenCV dnn module.
 package vision
 
 /*
-#cgo CXXFLAGS: -std=c++17 -O2 -I/usr/include/opencv5
-#cgo LDFLAGS: -lopencv_core -lopencv_imgproc -lopencv_imgcodecs -lopencv_dnn -lopencv_features -lopencv_geometry -lopencv_flann
+#cgo CXXFLAGS: -std=c++17 -O2
+#cgo !opencv4 CXXFLAGS: -I/usr/include/opencv5
+#cgo opencv4 CXXFLAGS: -I/usr/include/opencv4
+#cgo LDFLAGS: -lopencv_core -lopencv_imgproc -lopencv_imgcodecs -lopencv_dnn -lopencv_flann
+#cgo !opencv4 LDFLAGS: -lopencv_features -lopencv_geometry
+#cgo opencv4 LDFLAGS: -lopencv_features2d -lopencv_calib3d
 #include <stdlib.h>
 #include "vision.h"
 */
