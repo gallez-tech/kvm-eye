@@ -253,10 +253,17 @@ function stream(img, url, msg) {
 }
 function configureSources(s) {
   const caps = s.capabilities;
+  const camera = s.webcam !== "none";
+  const screen = camera && s.vision;
   const panel = (id, show) => { $(id).closest(".panel").hidden = !show; };
   panel("hdmiImg", caps.video);
-  panel("camImg", s.webcam !== "none");
-  panel("screenImg", s.webcam !== "none" && s.vision);
+  panel("camImg", camera);
+  panel("screenImg", screen);
+  $("detectBtn").closest(".row").hidden = !screen;
+  $("compare").hidden = !screen || !caps.video;
+  for (const option of $("displayMode").options) {
+    option.disabled = !({auto:true, hdmi:caps.video, screen, webcam:camera})[option.value];
+  }
   panel("captureBtn", caps.input);
   panel("atxRow", caps.jetkvm);
   panel("mediaInfo", caps.media);
@@ -264,7 +271,7 @@ function configureSources(s) {
   $("kvmlink").hidden = !s.kvmUrl;
   if (!caps.pointer) $("hdmiView").title = "View only";
   if (caps.video) stream($("hdmiImg"), "/stream/hdmi.mjpg", $("hdmiMsg"));
-  if (s.webcam !== "none") {
+  if (camera) {
     stream($("camImg"), "/stream/webcam.mjpg", $("camMsg"));
     if (s.vision) stream($("screenImg"), "/stream/screen.mjpg", $("screenMsg"));
   }
@@ -284,9 +291,9 @@ async function refreshStatus() {
     chips.push(`<span class="chip">v${s.version}</span>`);
     if (s.kvmError) chips.push(`<span class="chip bad">JetKVM: ${esc(s.kvmError)}</span>`);
     if (v.ready !== undefined) chips.push(`<span class="chip ${v.ready ? "ok" : "warn"}">HDMI <b>${v.ready ? v.width + "×" + v.height : "no signal"}</b></span>`);
-    chips.push(`<span class="chip ${s.webcam === "ok" ? "ok" : "warn"}">Webcam <b>${s.webcam === "ok" ? "ok" : esc(s.webcam)}</b></span>`);
+    if (s.webcam !== "none") chips.push(`<span class="chip ${s.webcam === "ok" ? "ok" : "warn"}">Webcam <b>${esc(s.webcam)}</b></span>`);
     const q = s.quad || {};
-    chips.push(`<span class="chip ${q.found ? "ok" : "warn"}">Screen <b>${q.found ? (q.method + " " + Math.round(q.score * 100) + "%") : "not found"}</b>${s.pinned ? " (manual)" : ""}</span>`);
+    if (s.webcam !== "none" && s.vision) chips.push(`<span class="chip ${q.found ? "ok" : "warn"}">Screen <b>${q.found ? (esc(q.method) + " " + Math.round(q.score * 100) + "%") : "not found"}</b>${s.pinned ? " (manual)" : ""}</span>`);
     if (k.VirtualMediaState) chips.push(`<span class="chip">Media <b>${esc(k.VirtualMediaState.filename || k.VirtualMediaState.url || "mounted")}</b></span>`);
     if (k.UsbDevices) chips.push(`<span class="chip">USB <b>${Object.entries(k.UsbDevices).filter(([, on]) => on).map(([n]) => n.replace(/_/g, " ")).join(", ") || "none"}</b></span>`);
     if (k.ATXState) chips.push(`<span class="chip">Power LED <b>${k.ATXState.power ? "on" : "off"}</b></span>`);
@@ -305,6 +312,7 @@ const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 setInterval(refreshStatus, 5000); refreshStatus();
 
 async function refreshCompare() {
+  if ($("compare").hidden) return;
   try {
     const c = await api("/api/compare");
     $("cmpSummary").textContent = c.summary;

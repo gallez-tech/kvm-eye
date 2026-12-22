@@ -103,7 +103,9 @@ or `webcam` (raw camera). Restarting restores automatic selection.
 
 Auto prefers the KVM picture. It switches to a lit panel if KVM video
 is black or absent, and can fall back to the raw webcam when neither
-processed view is available. If the two displays differ, the MCP snapshot
+processed view is available. The `snapshot display` command checks for a
+lit panel on its first capture, even without saved calibration. If the two
+displays differ, the MCP snapshot
 includes both images, primary first. Five seconds of static KVM video and
 at least three changes on a differing panel suggest a frozen feed, so the
 panel takes priority. This heuristic can also match independent desktops.
@@ -144,7 +146,8 @@ under `$XDG_STATE_HOME/kvm-eye/calibration` (default
 `~/.local/state/kvm-eye/calibration`). The filename hashes the camera
 identifier. No image or viewer URL is stored. Restoration requires matching
 frame dimensions and a valid convex quadrilateral. Automatic estimates are
-provisional. Manual pins survive restarts until **Automatic** is selected.
+provisional. **Detect now** leaves manual corners in place. Manual pins
+survive restarts until **Automatic** is selected.
 Recalibrate if the camera moves. Set `-calibration-dir` or
 `KVM_EYE_CALIBRATION_DIR` to change the directory, or pass
 `-calibration-dir ''` to disable persistence.
@@ -240,7 +243,8 @@ kvm-eye snapshot -jetkvm 192.168.1.50 screen screen.jpg  # hdmi|webcam|screen|ov
 | `-size`, `-fps` | `KVM_EYE_SIZE` | `1920x1080`, 30 |
 | `-model` | `KVM_EYE_MODEL` | `~/.local/share/kvm-eye/models/yolo11n.onnx` |
 
-With `-auth-file`, every request needs `Authorization: Bearer <token>`. In a
+With `-auth-file`, startup fails if the file is unreadable or empty.
+Every request needs `Authorization: Bearer <token>`. In a
 browser, open the page once with `?token=<token>`; a cookie keeps it.
 
 Do not expose kvm-eye beyond a trusted network without `-auth-file`: it can

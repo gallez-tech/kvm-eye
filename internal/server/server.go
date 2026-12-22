@@ -73,7 +73,6 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, s.Eye.Compare(r.Context()))
 	})
 	mux.HandleFunc("POST /api/detect", func(w http.ResponseWriter, r *http.Request) {
-		s.Eye.Unpin()
 		q, err := s.Eye.Detect()
 		if err != nil {
 			httpErr(w, err, http.StatusUnprocessableEntity)
@@ -439,7 +438,10 @@ func (s *Server) setQuad(w http.ResponseWriter, r *http.Request) {
 	}
 	// Order the corners like the detector does.
 	p = orderPoints(p)
-	s.Eye.Pin(p)
+	if err := s.Eye.Pin(p); err != nil {
+		httpErr(w, err, http.StatusBadRequest)
+		return
+	}
 	writeJSON(w, map[string]any{"status": "pinned", "points": p})
 }
 

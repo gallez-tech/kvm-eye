@@ -20,7 +20,27 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
+	"github.com/gallez-tech/kvm-eye/internal/vision"
 )
+
+func TestDetectPreservesManualCorners(t *testing.T) {
+	e := eye.New(nil, nil, eye.Options{}, nil)
+	points := [4]vision.Point{{}, {X: 100}, {X: 100, Y: 60}, {Y: 60}}
+	e.Pin(points)
+	handler := (&Server{Eye: e, Log: slog.Default()}).Handler()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/detect", nil))
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatal("detection should fail without a camera", w.Code)
+	}
+	if q, _, pinned, _ := e.Quad(); !pinned || q.Points != points {
+		t.Fatal("one-off detection cleared the manual corners")
+	}
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("DELETE", "/api/quad", nil))
+	if _, _, pinned, _ := e.Quad(); pinned {
+		t.Fatal("explicit reset left the corners pinned")
+	}
+}
 
 func TestUploadLimit(t *testing.T) {
 	kvm := jetkvm.New("localhost", "")

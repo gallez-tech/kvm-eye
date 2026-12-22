@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/gallez-tech/kvm-eye/internal/activity"
+	"github.com/gallez-tech/kvm-eye/internal/display"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/kvm"
@@ -72,13 +73,17 @@ func flags(name string) (*flag.FlagSet, *config) {
 	fs.DurationVar(&c.history, "history", 0, "retain changed display frames in memory, e.g. 2m (default disabled)")
 	fs.Int64Var(&c.maxUploadBytes, "max-upload-bytes", server.DefaultMaxUploadBytes, "maximum HTTP upload body size in bytes")
 	fs.StringVar(&c.listen, "listen", env("KVM_EYE_LISTEN", "127.0.0.1:8090"), "HTTP address (KVM_EYE_LISTEN)")
-	fs.StringVar(&c.video, "kvm-video", env("KVM_EYE_KVM_VIDEO", ""), "KVM video: V4L2 path, JPEG/MJPEG URL, VDO.Ninja viewer link, or none (default JetKVM)")
+	fs.StringVar(&c.video, "kvm-video", "", "KVM video: V4L2 path, JPEG/MJPEG URL, VDO.Ninja viewer link, or none (KVM_EYE_KVM_VIDEO, default JetKVM)")
 	fs.StringVar(&c.input, "kvm-input", env("KVM_EYE_KVM_INPUT", ""), "HTTP input base URL, e.g. http://host/api/input (default JetKVM)")
 	fs.StringVar(&c.ffmpeg, "ffmpeg", env("KVM_EYE_FFMPEG", "ffmpeg"), "FFmpeg executable for VDO.Ninja")
 	fs.StringVar(&c.jetkvm, "jetkvm", env("KVM_EYE_JETKVM", ""), "JetKVM address, e.g. 192.168.1.50; empty for none (KVM_EYE_JETKVM)")
 	fs.StringVar(&c.tokenFile, "token-file", env("KVM_EYE_TOKEN_FILE", home+"/.config/kvm-eye/jetkvm.token"), "file with the JetKVM API token; JETKVM_TOKEN wins (KVM_EYE_TOKEN_FILE)")
 	fs.StringVar(&c.authFile, "auth-file", env("KVM_EYE_AUTH_FILE", ""), "file with a token required by the web UI and /mcp (KVM_EYE_AUTH_FILE)")
-	fs.StringVar(&c.device, "webcam", env("KVM_EYE_WEBCAM", "/dev/video0"), "V4L2 path, HTTP JPEG/MJPEG URL, vdo:streamID or VDO.Ninja viewer link")
+	fs.StringVar(&c.device, "webcam", "/dev/video0", "V4L2 path, HTTP JPEG/MJPEG URL, vdo:streamID or VDO.Ninja viewer link (KVM_EYE_WEBCAM)")
+	// PrintDefaults includes registration-time values. Load private viewer
+	// URLs afterwards so neither help nor parse errors print them.
+	c.video = env("KVM_EYE_KVM_VIDEO", c.video)
+	c.device = env("KVM_EYE_WEBCAM", c.device)
 	fs.BoolVar(&c.noWebcam, "no-webcam", false, "run without a webcam")
 	fs.StringVar(&c.size, "size", env("KVM_EYE_SIZE", "1920x1080"), "webcam size (MJPEG)")
 	fs.IntVar(&c.fps, "fps", 30, "webcam frame rate")
@@ -86,7 +91,7 @@ func flags(name string) (*flag.FlagSet, *config) {
 	fs.Float64Var(&c.minConf, "min-conf", 0.25, "YOLO minimum confidence")
 	fs.BoolVar(&c.debug, "debug", false, "debug logs")
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, usage)
+		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
 	}
 	return fs, c
@@ -131,6 +136,19 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 	ctx, stop := context.WithCancel(parent)
 	var receivers sync.WaitGroup
 	defer func() { stop(); receivers.Wait() }()
+	var auth string
+	if cmd == "serve" && c.authFile != "" {
+		b, err := os.ReadFile(c.authFile)
+		if err != nil {
+			log.Error("auth file", "err", err)
+			return 1
+		}
+		auth = strings.TrimSpace(string(b))
+		if auth == "" {
+			log.Error("auth file contains no token")
+			return 1
+		}
+	}
 	jet, err := c.kvmClient()
 	if err != nil {
 		log.Error("JetKVM", "err", err)
@@ -208,6 +226,9 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 		}
 	}
 	model := c.model
+	if !vision.Available || cam == nil {
+		model = ""
+	}
 	if model != "" {
 		if _, err := os.Stat(model); err != nil {
 			log.Warn("YOLO model not found, OpenCV detector only", "model", model)
@@ -233,15 +254,6 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 		}
 	case "serve":
 		go e.Run(ctx)
-		auth := ""
-		if c.authFile != "" {
-			b, err := os.ReadFile(c.authFile)
-			if err != nil {
-				log.Error("auth file", "err", err)
-				return 1
-			}
-			auth = strings.TrimSpace(string(b))
-		}
 		srv := &server.Server{Controls: controls, VideoKind: videoKind, CameraKind: camKind, UploadContext: ctx, MaxUploadBytes: c.maxUploadBytes, Eye: e, Media: mm, Activity: act, MCP: mcpserver.New(ctx, e, controls, mm, act, log), AuthToken: auth,
 			Log: log, Version: version}
 		if jet != nil {
@@ -281,6 +293,60 @@ func (c *config) kvmClient() (*jetkvm.Client, error) {
 	return jetkvm.New(c.jetkvm, tok), nil
 }
 
+// A one-shot command has no periodic detector. Reuse manual corners and
+// keep the last automatic estimate if the current picture is too dark.
+func snapshotCorners(e *eye.Eye) (vision.Quad, error) {
+	e.RestoreCalibration()
+	q, _, pinned, _ := e.Quad()
+	if pinned {
+		return q, nil
+	}
+	detected, err := e.Detect()
+	if !detected.Found && q.Found {
+		return q, nil
+	}
+	return detected, err
+}
+
+func displaySnapshot(ctx context.Context, e *eye.Eye) (display.Frame, error) {
+	if e.Cam == nil && !e.HasVideo() {
+		return display.Frame{}, errors.New("no video source")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		f := e.Display.Capture(ctx)
+		tryPanel := vision.Available && e.Cam != nil && (f.Source == "webcam" || f.Source == "hdmi" && f.Black)
+		if f.Live && !tryPanel {
+			return f, nil
+		}
+		if f.Live {
+			// Wait for a starting camera, but keep the live fallback if it
+			// has already failed or no screen can be found.
+			_, _, err := e.Cam.Frame()
+			if err == nil {
+				if q, _ := snapshotCorners(e); q.Found {
+					if next := e.Display.Capture(ctx); next.Live {
+						return next, nil
+					}
+				}
+				return f, nil
+			}
+			if !errors.Is(err, webcam.ErrNotReady) {
+				return f, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if f.Live && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return f, nil
+			}
+			return display.Frame{}, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
 func snapshot(ctx context.Context, args []string, e *eye.Eye) int {
 	if len(args) != 2 {
 		fmt.Fprintln(os.Stderr, "usage: kvm-eye snapshot [flags] display|hdmi|webcam|screen|overlay FILE.jpg")
@@ -303,45 +369,23 @@ func snapshot(ctx context.Context, args []string, e *eye.Eye) int {
 		}
 		// Let the exposure settle.
 		time.Sleep(700 * time.Millisecond)
-		e.RestoreCalibration()
 	}
 	switch what {
 	case "display":
-		if e.Cam == nil && !e.HasVideo() {
-			fmt.Fprintln(os.Stderr, "no video source")
+		f, err := displaySnapshot(ctx, e)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		wait, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		go e.Run(wait)
-		for {
-			f, frameErr := e.Display.Current(wait)
-			if frameErr != nil {
-				err = frameErr
-				break
-			}
-			if f.Live {
-				img = f.Image
-				fmt.Fprintln(os.Stderr, "selected", f.Source)
-				break
-			}
-			select {
-			case <-wait.Done():
-			case <-time.After(500 * time.Millisecond):
-			}
-		}
+		img = f.Image
+		fmt.Fprintln(os.Stderr, "selected", f.Source)
 	case "hdmi":
 		img, err = e.HDMI(ctx)
 	case "webcam":
 		img, err = e.Webcam(false)
 	case "overlay", "screen":
-		q, _, pinned, _ := e.Quad()
-		if !pinned {
-			detected, detectErr := e.Detect()
-			if detected.Found || !q.Found {
-				q, err = detected, detectErr
-			}
-		}
+		var q vision.Quad
+		q, err = snapshotCorners(e)
 		if err == nil {
 			fmt.Fprintf(os.Stderr, "screen found=%v method=%s score=%.2f\n", q.Found, q.Method, q.Score)
 			if what == "overlay" {

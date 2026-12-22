@@ -103,7 +103,9 @@ func New(ctx context.Context, e *eye.Eye, controls kvm.Controls, m *media.Manage
 			}
 			p[i] = vision.Point{X: xy[0], Y: xy[1]}
 		}
-		e.Pin(p)
+		if err := e.Pin(p); err != nil {
+			return nil, err
+		}
 		return textResult("corners set"), nil
 	})
 

@@ -168,12 +168,22 @@ func (e *Eye) setQuad(q vision.Quad) {
 }
 
 // Pin sets the corners by hand (webcam pixels) and stops automatic tracking.
-func (e *Eye) Pin(pts [4]vision.Point) {
+func (e *Eye) Pin(pts [4]vision.Point) error {
+	q := vision.Quad{Found: true, Points: pts, Score: 1, Method: "manual"}
+	w, h := e.dimensions()
+	if w == 0 {
+		// Before the first camera frame, only JPEG's coordinate limit is known.
+		w, h = math.MaxUint16, math.MaxUint16
+	}
+	if !validCorners(q, w, h) {
+		return errors.New("screen corners must form a clockwise convex quadrilateral within the webcam picture")
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.quad = vision.Quad{Found: true, Points: pts, Score: 1, Method: "manual"}
+	e.quad = q
 	e.quadAt, e.pinned, e.lastErr = time.Now(), true, ""
 	e.saveCalibration()
+	return nil
 }
 
 // Unpin returns to automatic tracking.

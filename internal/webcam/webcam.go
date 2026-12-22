@@ -116,6 +116,9 @@ func (c *Camera) publish(buf []byte) {
 	c.changed = make(chan struct{})
 }
 
+// ErrNotReady means capture has not yet produced a frame or reported an error.
+var ErrNotReady = errors.New("webcam: no frame yet")
+
 // Frame returns the latest JPEG frame and its time.
 func (c *Camera) Frame() ([]byte, time.Time, error) {
 	c.mu.Lock()
@@ -124,7 +127,7 @@ func (c *Camera) Frame() ([]byte, time.Time, error) {
 		if c.err != nil {
 			return nil, time.Time{}, c.err
 		}
-		return nil, time.Time{}, errors.New("webcam: no frame yet")
+		return nil, time.Time{}, ErrNotReady
 	}
 	if time.Since(c.at) > 5*time.Second {
 		return c.frame, c.at, fmt.Errorf("webcam: last frame is %s old (%v)", time.Since(c.at).Round(time.Second), c.err)

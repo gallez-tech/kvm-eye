@@ -15,7 +15,9 @@ import (
 
 func TestPinProtectsAgainstLateDetection(t *testing.T) {
 	e := new(Eye)
-	e.Pin([4]vision.Point{})
+	if err := e.Pin([4]vision.Point{{}, {X: 100}, {X: 100, Y: 60}, {Y: 60}}); err != nil {
+		t.Fatal(err)
+	}
 	e.setQuad(vision.Quad{Found: true, Method: "feature-match"})
 	if q, _, p, _ := e.Quad(); !p || q.Method != "manual" {
 		t.Fatal(q)
@@ -93,7 +95,10 @@ func TestComparisonAndStream(t *testing.T) {
 	e := New(cam, nil, Options{OutWidth: 320, OutHeight: 180}, nil)
 	e.hdmi.source = screenshotFunc(func(context.Context) ([]byte, error) { return cam.data, nil })
 	pts := [4]vision.Point{{}, {X: 320}, {X: 320, Y: 180}, {Y: 180}}
-	e.Pin(pts)
+	if err := e.Pin(pts); err != nil {
+		t.Fatal(err)
+	}
+	cam.calls = 0
 	result := e.CompareImages(t.Context())
 	if cam.calls != 1 || result.Report.Similarity == nil || result.Report.Similarity.Verdict != "same" || !bytes.Equal(result.HDMI, cam.data) {
 		t.Fatalf("%+v", result.Report)
@@ -145,7 +150,21 @@ func TestCalibrationLifecycle(t *testing.T) {
 	fresh := func() *Eye { return New(cam, nil, Options{Calibration: path}, nil) }
 	pts := [4]vision.Point{{X: 1, Y: 1}, {X: 190, Y: 1}, {X: 190, Y: 99}, {X: 1, Y: 99}}
 	e := fresh()
-	e.Pin(pts)
+	if err := e.Pin(pts); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range [][4]vision.Point{
+		{},
+		{pts[0], pts[1], pts[3], pts[2]},
+		{pts[0], {X: 201, Y: 1}, pts[2], pts[3]},
+	} {
+		if err := e.Pin(invalid); err == nil {
+			t.Fatal("invalid manual corners accepted", invalid)
+		}
+		if q, _, pinned, _ := e.Quad(); !pinned || q.Points != pts {
+			t.Fatal("invalid corners replaced the current calibration")
+		}
+	}
 	restored := fresh()
 	restored.RestoreCalibration()
 	if q, _, p, _ := restored.Quad(); !p || q.Points != pts {

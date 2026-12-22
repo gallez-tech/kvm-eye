@@ -152,9 +152,15 @@ func (m *Monitor) Run(ctx context.Context) {
 			}
 		}
 		last = time.Now()
-		input := m.capture(ctx)
-		m.observe(input, time.Now())
+		m.Capture(ctx)
 	}
+}
+
+// Capture samples synchronously for one-shot snapshots. While Run owns the
+// sampler, clients use Current to share observations instead.
+func (m *Monitor) Capture(ctx context.Context) Frame {
+	in := m.capture(ctx)
+	return m.observe(in, time.Now())
 }
 
 func (m *Monitor) Select(mode string) error {
@@ -198,7 +204,7 @@ func (m *Monitor) next(ctx context.Context, after uint64, video bool) (Frame, er
 	}
 }
 
-func (m *Monitor) observe(in Input, now time.Time) {
+func (m *Monitor) observe(in Input, now time.Time) Frame {
 	m.mu.Lock()
 	mode, prev := m.mode, m.current
 	m.mu.Unlock()
@@ -291,4 +297,5 @@ func (m *Monitor) observe(in Input, now time.Time) {
 	m.record(f)
 	close(m.updated)
 	m.updated = make(chan struct{})
+	return f
 }
