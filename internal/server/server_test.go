@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gallez-tech/kvm-eye/internal/activity"
+	"github.com/gallez-tech/kvm-eye/internal/console"
 	"github.com/gallez-tech/kvm-eye/internal/display"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
@@ -27,7 +28,7 @@ func TestDetectPreservesManualCorners(t *testing.T) {
 	e := eye.New(nil, nil, eye.Options{}, nil)
 	points := [4]vision.Point{{}, {X: 100}, {X: 100, Y: 60}, {Y: 60}}
 	e.Pin(points)
-	handler := (&Server{Eye: e, Log: slog.Default()}).Handler()
+	handler := (&Server{Console: &console.Console{Eye: e}, Log: slog.Default()}).Handler()
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/detect", nil))
 	if w.Code != http.StatusUnprocessableEntity {
@@ -44,7 +45,7 @@ func TestDetectPreservesManualCorners(t *testing.T) {
 
 func TestUploadLimit(t *testing.T) {
 	kvm := jetkvm.New("localhost", "")
-	s := &Server{MaxUploadBytes: 4, Eye: eye.New(nil, kvm, eye.Options{}, nil), Media: &media.Manager{KVM: kvm}, Activity: activity.New(10, 1), Log: slog.Default()}
+	s := &Server{MaxUploadBytes: 4, Console: &console.Console{Eye: eye.New(nil, kvm, eye.Options{}, nil)}, Media: &media.Manager{KVM: kvm}, Activity: activity.New(10, 1), Log: slog.Default()}
 	h := s.Handler()
 	for _, length := range []int64{5, -1, -1} {
 		req := httptest.NewRequest("POST", "/api/media/upload?name=x.iso", strings.NewReader("12345"))
@@ -72,7 +73,7 @@ func TestChunkedUpload(t *testing.T) {
 	defer upstream.Close()
 	defer close(release)
 	kvm := jetkvm.New(upstream.URL, "")
-	s := &Server{MaxUploadBytes: 4, Eye: eye.New(nil, kvm, eye.Options{}, nil), Media: &media.Manager{KVM: kvm}, Activity: activity.New(10, 1), Log: slog.Default()}
+	s := &Server{MaxUploadBytes: 4, Console: &console.Console{Eye: eye.New(nil, kvm, eye.Options{}, nil)}, Media: &media.Manager{KVM: kvm}, Activity: activity.New(10, 1), Log: slog.Default()}
 	h := s.Handler()
 	upload := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/api/media/upload?name=x.iso", strings.NewReader("abcd"))
@@ -105,7 +106,7 @@ func (alternateVideo) Screenshot(_ context.Context, region string) ([]byte, erro
 	return []byte("frame:" + region), nil
 }
 func TestVideoWithoutController(t *testing.T) {
-	s := Server{Eye: eye.New(nil, alternateVideo{}, eye.Options{}, nil), VideoKind: "http", Log: slog.Default()}
+	s := Server{Console: &console.Console{Eye: eye.New(nil, alternateVideo{}, eye.Options{}, nil), VideoKind: "http"}, Log: slog.Default()}
 	h := s.Handler()
 	get := func(method, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
@@ -133,8 +134,7 @@ func TestDisplayRoutes(t *testing.T) {
 	jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 64, 36)), nil)
 	m := display.New(func(context.Context) display.Input { return display.Input{HDMI: buf.Bytes()} }, time.Minute)
 	go m.Run(t.Context())
-	mux := http.NewServeMux()
-	displayRoutes(mux, m)
+	mux := (&Server{Console: &console.Console{Eye: &eye.Eye{Display: m}}, Log: slog.Default()}).Handler()
 	request := func(method, path, body string, want int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(t.Context())

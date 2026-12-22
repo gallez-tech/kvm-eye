@@ -1,7 +1,6 @@
 package activity
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -10,7 +9,7 @@ func TestLog(t *testing.T) {
 	l := New(3, 1)
 	ch, cancel := l.Subscribe()
 	defer cancel()
-	l.Add(Event{Tool: "a", Result: strings.Repeat("x", 1000)}, []byte("img1"))
+	l.Add(Event{Tool: "a"}, []byte("img1"))
 	l.Add(Event{Tool: "b"}, []byte("img2"))
 	l.Add(Event{Tool: "c"}, nil)
 	l.Add(Event{Tool: "d"}, nil)
@@ -23,10 +22,29 @@ func TestLog(t *testing.T) {
 	}
 	select {
 	case e := <-ch:
-		if e.Tool != "a" || len(e.Result) > 410 {
+		if e.Tool != "a" {
 			t.Fatalf("first event: %+v", e)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no event")
+	}
+}
+
+func TestMetadataOnly(t *testing.T) {
+	l := New(2, 0)
+	ch, cancel := l.Subscribe()
+	defer cancel()
+	id := l.Add(Event{Tool: "display_snapshot", HasImage: true}, []byte("private image"))
+	if (<-ch).HasImage || l.Image(id) != nil || l.Recent(1)[0].HasImage {
+		t.Fatal("images disabled but screenshot retained")
+	}
+}
+
+func TestImageRemovedWithEvent(t *testing.T) {
+	l := New(1, 60)
+	id := l.Add(Event{Tool: "display_snapshot"}, []byte("private image"))
+	l.Add(Event{Tool: "display_status"}, nil)
+	if l.Image(id) != nil || l.imageBytes != 0 {
+		t.Fatal("image outlived event")
 	}
 }

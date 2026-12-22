@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/gallez-tech/kvm-eye/internal/activity"
+	"github.com/gallez-tech/kvm-eye/internal/console"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
-	"github.com/gallez-tech/kvm-eye/internal/kvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -15,7 +15,7 @@ func TestLocalTools(t *testing.T) {
 	e := eye.New(nil, nil, eye.Options{}, nil)
 	go e.Run(ctx)
 	log := activity.New(10, 1)
-	s := New(ctx, e, kvm.Controls{}, new(media.Manager), log, nil)
+	s := New(ctx, &console.Console{Eye: e}, new(media.Manager), log, nil)
 	a, b := mcp.NewInMemoryTransports()
 	ss, err := s.Connect(ctx, a, nil)
 	if err != nil {
@@ -29,8 +29,20 @@ func TestLocalTools(t *testing.T) {
 	}
 	defer cs.Close()
 	list, err := cs.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 19 {
-		t.Fatal(list, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tool := range list.Tools {
+		names[tool.Name] = true
+	}
+	for _, name := range []string{"acquire_control", "release_control", "control_status", "read_screen_text", "find_text", "wait_for_text", "wait_for_region_change", "display_snapshot", "media_list"} {
+		if !names[name] {
+			t.Errorf("missing tool %s", name)
+		}
+	}
+	if names["press_and_wait"] || names["click_and_wait"] {
+		t.Fatal("advertised absent controller")
 	}
 	for _, pin := range []bool{true, false} {
 		args := map[string]any{}

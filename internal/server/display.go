@@ -10,7 +10,8 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/display"
 )
 
-func displayRoutes(mux *http.ServeMux, m *display.Monitor) {
+func (s *Server) displayRoutes(mux *http.ServeMux) {
+	m := s.Eye.Display
 	mux.HandleFunc("GET /api/display", func(w http.ResponseWriter, r *http.Request) {
 		f, err := m.Current(r.Context())
 		if err != nil {
@@ -19,7 +20,7 @@ func displayRoutes(mux *http.ServeMux, m *display.Monitor) {
 		}
 		writeJSON(w, f)
 	})
-	mux.HandleFunc("POST /api/display", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/display", s.mutation("display_select", func(w http.ResponseWriter, r *http.Request) {
 		var a struct{ Source string }
 		if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
 			httpErr(w, err, 400)
@@ -30,7 +31,7 @@ func displayRoutes(mux *http.ServeMux, m *display.Monitor) {
 			return
 		}
 		writeJSON(w, map[string]string{"mode": a.Source})
-	})
+	}))
 	mux.HandleFunc("GET /snap/display.jpg", func(w http.ResponseWriter, r *http.Request) {
 		f, err := m.Current(r.Context())
 		if err != nil {
@@ -45,8 +46,7 @@ func displayRoutes(mux *http.ServeMux, m *display.Monitor) {
 	})
 	mux.HandleFunc("POST /api/display/wait/{event}", func(w http.ResponseWriter, r *http.Request) {
 		var o display.WaitOptions
-		if err := json.NewDecoder(r.Body).Decode(&o); err != nil {
-			httpErr(w, err, 400)
+		if !readOptions(w, r, &o) {
 			return
 		}
 		f, err := m.Wait(r.Context(), r.PathValue("event"), o)

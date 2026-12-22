@@ -3,7 +3,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -24,7 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/gallez-tech/kvm-eye/internal/activity"
-	"github.com/gallez-tech/kvm-eye/internal/eye"
+	"github.com/gallez-tech/kvm-eye/internal/console"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/kvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
@@ -36,24 +35,26 @@ var uiFS embed.FS
 
 // Server holds the parts of kvm-eye.
 type Server struct {
-	Controls              kvm.Controls
-	VideoKind, CameraKind string
-	UploadContext         context.Context
-	MaxUploadBytes        int64
-	Eye                   *eye.Eye
-	Media                 *media.Manager // nil without JetKVM
-	Activity              *activity.Log
-	MCP                   *mcp.Server
-	AuthToken             string // optional; required on every request when set
-	Log                   *slog.Logger
-	Version               string
-	KVMURL                string
+	*console.Console
+	UploadContext  context.Context
+	MaxUploadBytes int64
+	Media          *media.Manager // nil without JetKVM
+	Activity       *activity.Log
+	MCP            *mcp.Server
+	AuthToken      string // optional; required on every request when set
+	Log            *slog.Logger
+	Version        string
+	KVMURL         string
 }
 
 // Handler returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	displayRoutes(mux, s.Eye.Display)
+	if s.Activity == nil {
+		s.Activity = activity.New(300, 0)
+	}
+	s.displayRoutes(mux)
+	s.consoleRoutes(mux)
 	ui, _ := fs.Sub(uiFS, "ui")
 	mux.Handle("GET /", http.FileServerFS(ui))
 
@@ -72,24 +73,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/compare", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.Eye.Compare(r.Context()))
 	})
-	mux.HandleFunc("POST /api/detect", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/detect", s.mutation("detect_screen", func(w http.ResponseWriter, r *http.Request) {
 		q, err := s.Eye.Detect()
 		if err != nil {
 			httpErr(w, err, http.StatusUnprocessableEntity)
 			return
 		}
 		writeJSON(w, q)
-	})
-	mux.HandleFunc("POST /api/quad", s.setQuad)
-	mux.HandleFunc("DELETE /api/quad", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /api/quad", s.mutation("set_screen_corners", s.setQuad))
+	mux.HandleFunc("DELETE /api/quad", s.mutation("set_screen_corners", func(w http.ResponseWriter, r *http.Request) {
 		s.Eye.Unpin()
 		writeJSON(w, map[string]string{"status": "automatic"})
-	})
+	}))
 
 	// JetKVM: any method, input, power, media.
-	mux.HandleFunc("POST /api/rpc", s.require(s.Controls.Jet != nil, s.logged("rpc", s.rpc)))
-	mux.HandleFunc("POST /api/input/keypress", s.require(s.Controls.Input != nil, s.keypress))
-	mux.HandleFunc("POST /api/input/{tool}", s.require(s.Controls.Input != nil, s.logged("", s.inputTool)))
+	mux.HandleFunc("POST /api/rpc", s.require(s.Controls.Jet != nil, s.mutation("rpc", s.rpc)))
+	mux.HandleFunc("POST /api/input/keypress", s.require(s.Controls.Input != nil, s.mutation("keypress", s.keypress)))
+	mux.HandleFunc("POST /api/input/{tool}", s.require(s.Controls.Input != nil, s.mutation("", s.inputTool)))
 
 	// Live activity of agents and users.
 	mux.HandleFunc("GET /api/activity", func(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +105,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", http.DetectContentType(img))
-		w.Header().Set("Cache-Control", "max-age=3600")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(img)
 	})
 	mux.HandleFunc("GET /api/media", s.require(s.Media != nil, func(w http.ResponseWriter, r *http.Request) {
@@ -115,9 +116,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, st)
 	}))
-	mux.HandleFunc("POST /api/media/upload", s.require(s.Media != nil, s.logged("media_upload", s.upload)))
-	mux.HandleFunc("POST /api/media/mount", s.require(s.Media != nil, s.logged("media_mount", s.mount)))
-	mux.HandleFunc("POST /api/media/unmount", s.require(s.Media != nil, s.logged("media_unmount", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/media/upload", s.require(s.Media != nil, s.mutation("media_upload", s.upload)))
+	mux.HandleFunc("POST /api/media/mount", s.require(s.Media != nil, s.mutation("media_mount", s.mount)))
+	mux.HandleFunc("POST /api/media/unmount", s.require(s.Media != nil, s.mutation("media_unmount", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Media.Unmount(r.Context()); err != nil {
 			httpErr(w, err, http.StatusBadGateway)
 			return
@@ -126,54 +127,42 @@ func (s *Server) Handler() http.Handler {
 	})))
 
 	if s.MCP != nil {
-		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, nil)
+		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, &mcp.StreamableHTTPOptions{SessionTimeout: 30 * time.Minute})
 		for _, m := range []string{"GET", "POST", "DELETE"} {
 			mux.Handle(m+" /mcp", h)
 		}
 	}
-	return s.auth(logRequests(s.Log, mux))
+	return http.NewCrossOriginProtection().Handler(s.auth(logRequests(s.Log, mux)))
 }
 
-// logged records a web request in the activity log (tool name, JSON body,
-// status). tool "" takes the {tool} path value.
+func (s *Server) mutation(tool string, h http.HandlerFunc) http.HandlerFunc {
+	return s.logged(tool, func(w http.ResponseWriter, r *http.Request) {
+		ctx, done, err := s.Control.Begin(r.Context(), requestOwner(r))
+		if err != nil {
+			httpErr(w, err, http.StatusConflict)
+			return
+		}
+		defer done()
+		h(w, r.WithContext(ctx))
+	})
+}
+
+// Record only the registered operation, its duration and outcome. Never
+// inspect request or response bodies, query strings or authorization headers.
 func (s *Server) logged(tool string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := tool
 		if name == "" {
 			name = r.PathValue("tool")
-		}
-		var body []byte
-		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			body, _ = io.ReadAll(io.LimitReader(r.Body, 64<<10))
-			r.Body = io.NopCloser(bytes.NewReader(body))
-		} else if q := r.URL.RawQuery; q != "" {
-			body, _ = json.Marshal(q)
+			if !kvm.IsInput(name) {
+				name = "unknown_input"
+			}
 		}
 		start := time.Now()
-		rec := &bodyRecorder{statusRecorder: statusRecorder{ResponseWriter: w, code: 200}}
+		rec := &statusRecorder{ResponseWriter: w, code: 200}
 		h(rec, r)
-		ev := activity.Event{Source: "web", Client: r.RemoteAddr, Tool: name, Error: rec.code >= 400,
-			Duration: float64(time.Since(start).Microseconds()) / 1000}
-		if json.Valid(body) {
-			ev.Args = body
-		}
-		if rec.code >= 400 {
-			ev.Result = strings.TrimSpace(rec.buf.String())
-		}
-		s.Activity.Add(ev, nil)
+		s.Activity.Add(activity.Event{Source: "web", Tool: name, Error: rec.code >= 400, Duration: float64(time.Since(start).Microseconds()) / 1000}, nil)
 	}
-}
-
-type bodyRecorder struct {
-	statusRecorder
-	buf bytes.Buffer
-}
-
-func (b *bodyRecorder) Write(p []byte) (int, error) {
-	if b.buf.Len() < 2048 {
-		b.buf.Write(p)
-	}
-	return b.ResponseWriter.Write(p)
 }
 
 func (s *Server) activityStream(w http.ResponseWriter, r *http.Request) {
@@ -209,12 +198,12 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if tok == "" {
+		fromQuery := tok == "" && r.URL.Query().Get("token") != ""
+		if fromQuery {
 			tok = r.URL.Query().Get("token")
-			if tok != "" {
-				http.SetCookie(w, &http.Cookie{Name: "kvm_eye", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-			}
 		}
 		if tok == "" {
 			if c, err := r.Cookie("kvm_eye"); err == nil {
@@ -225,6 +214,13 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="kvm-eye"`)
 			http.Error(w, "kvm-eye: open the page once with ?token=… or send Authorization: Bearer …", http.StatusUnauthorized)
 			return
+		}
+		if fromQuery {
+			http.SetCookie(w, &http.Cookie{Name: "kvm_eye", Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+			if r.Method == "GET" && r.URL.Path == "/" {
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -241,6 +237,7 @@ func (s *Server) require(available bool, h http.HandlerFunc) http.HandlerFunc {
 }
 
 type statusReply struct {
+	AuthRequired bool            `json:"authRequired"`
 	VideoKind    string          `json:"videoSource"`
 	CameraKind   string          `json:"cameraSource"`
 	Capabilities map[string]bool `json:"capabilities"`
@@ -259,8 +256,8 @@ type statusReply struct {
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	rep := statusReply{VideoKind: s.VideoKind, CameraKind: s.CameraKind, Capabilities: map[string]bool{
-		"video": s.Eye.HasVideo(), "input": s.Controls.Input != nil, "pointer": s.Controls.Pointer, "jetkvm": s.Controls.Jet != nil, "media": s.Media != nil,
+	rep := statusReply{AuthRequired: s.AuthToken != "", VideoKind: s.VideoKind, CameraKind: s.CameraKind, Capabilities: map[string]bool{
+		"ocr": s.OCR != nil && s.OCR.Available, "video": s.Eye.HasVideo(), "input": s.Controls.Input != nil, "pointer": s.Controls.Pointer, "jetkvm": s.Controls.Jet != nil, "media": s.Media != nil,
 	}, Version: s.Version, Vision: vision.Available, KVMURL: s.KVMURL}
 	q, at, pinned, qerr := s.Eye.Quad()
 	rep.Quad, rep.Pinned, rep.QuadError = q, pinned, qerr
@@ -602,14 +599,20 @@ func (s *Server) mount(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
+	writeJSONStatus(w, http.StatusOK, v)
+}
+
+func writeJSONStatus(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(v)
 }
 
 func httpErr(w http.ResponseWriter, err error, code int) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -636,6 +639,6 @@ func logRequests(log *slog.Logger, next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/stream/") || r.URL.Path == "/api/status" {
 			return
 		}
-		log.Debug("http", "method", r.Method, "path", r.URL.Path, "code", rec.code, "dur", time.Since(start).Round(time.Millisecond))
+		log.Debug("http", "method", r.Method, "route", r.Pattern, "code", rec.code, "dur", time.Since(start).Round(time.Millisecond))
 	})
 }

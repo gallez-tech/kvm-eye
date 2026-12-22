@@ -5,36 +5,35 @@
 package activity
 
 import (
-	"encoding/json"
 	"slices"
 	"sync"
 	"time"
 )
 
-// Event is one action.
+// Event deliberately has no fields for arguments, results or error messages.
+// These may contain keystrokes, credentials, OCR text and viewer URLs.
 type Event struct {
-	ID       int64           `json:"id"`
-	Time     time.Time       `json:"time"`
-	Source   string          `json:"source"` // mcp, web
-	Client   string          `json:"client,omitempty"`
-	Tool     string          `json:"tool"`
-	Args     json.RawMessage `json:"args,omitempty"`
-	Result   string          `json:"result,omitempty"`
-	Error    bool            `json:"error"`
-	Duration float64         `json:"durationMs"`
-	HasImage bool            `json:"hasImage"`
+	ID       int64     `json:"id"`
+	Time     time.Time `json:"time"`
+	Source   string    `json:"source"` // mcp, web
+	Client   string    `json:"client,omitempty"`
+	Tool     string    `json:"tool"`
+	Error    bool      `json:"error"`
+	Duration float64   `json:"durationMs"`
+	HasImage bool      `json:"hasImage"`
 }
 
 // Log is a bounded, concurrency-safe event log with live subscribers.
 type Log struct {
-	mu     sync.Mutex
-	next   int64
-	events []Event
-	images map[int64][]byte
-	order  []int64 // ids with images, oldest first
-	subs   map[chan Event]struct{}
-	max    int
-	maxImg int
+	mu         sync.Mutex
+	next       int64
+	events     []Event
+	images     map[int64][]byte
+	order      []int64 // ids with images, oldest first
+	subs       map[chan Event]struct{}
+	max        int
+	maxImg     int
+	imageBytes int
 }
 
 // New keeps the last max events and maxImg pictures.
@@ -42,30 +41,27 @@ func New(max, maxImg int) *Log {
 	return &Log{max: max, maxImg: maxImg, images: map[int64][]byte{}, subs: map[chan Event]struct{}{}}
 }
 
-const maxArgs = 600
+const maxImageBytes = 64 << 20
 
 // Add records an event and returns its id. img (JPEG) is optional.
 func (l *Log) Add(e Event, img []byte) int64 {
-	if len(e.Args) > maxArgs {
-		e.Args, _ = json.Marshal(string(e.Args[:maxArgs]) + "…")
-	}
-	if len(e.Result) > 400 {
-		e.Result = e.Result[:400] + "…"
-	}
+	e.HasImage = false
 	l.mu.Lock()
 	l.next++
 	e.ID = l.next
 	if e.Time.IsZero() {
 		e.Time = time.Now()
 	}
-	if len(img) > 0 {
+	if len(img) > 0 && len(img) <= maxImageBytes && l.maxImg > 0 && l.max > 0 {
+		l.imageBytes += len(img)
 		e.HasImage = true
 		l.images[e.ID] = img
 		l.order = append(l.order, e.ID)
-		for len(l.order) > l.maxImg {
-			delete(l.images, l.order[0])
-			l.order = l.order[1:]
-		}
+	}
+	for len(l.order) > 0 && (len(l.order) > l.maxImg || l.imageBytes > maxImageBytes || l.order[0] <= e.ID-int64(l.max)) {
+		l.imageBytes -= len(l.images[l.order[0]])
+		delete(l.images, l.order[0])
+		l.order = l.order[1:]
 	}
 	l.events = append(l.events, e)
 	if len(l.events) > l.max {

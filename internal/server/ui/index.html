@@ -42,7 +42,7 @@ button { background: var(--chip); border: 1px solid var(--line); border-radius: 
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 button.on { background: var(--accent); color: #fff; }
-input[type=text], input:not([type]), select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0; }
+input[type=text], input[type=number], input:not([type]), select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0; }
 textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
 pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; max-height: 260px; font-size: 12px; margin: 6px 0 0; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -68,7 +68,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 .act img { width: 96px; border-radius: 4px; cursor: zoom-in; display: block; }
 #agentBanner { display: none; background: var(--accent); color: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 600; }
 #agentBanner.on { display: block; }
-#historyPanel summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
+details summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
 #historyStrip { display: flex; overflow-x: auto; gap: 8px; padding: 8px 0; }
 #historyStrip button { font-size: 12px; text-align: left; }
 #historyStrip img { display: block; width: 168px; height: 96px; object-fit: contain; background: black; margin-bottom: 4px; }
@@ -76,6 +76,25 @@ button:disabled { opacity: .5; cursor: default; }
 #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; place-items: center; z-index: 20; cursor: zoom-out; }
 #lightbox.on { display: grid; }
 #lightbox img { max-width: 95vw; max-height: 90vh; border-radius: 6px; }
+.session { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+.session label { margin-left: auto; }
+#inspectGrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, .85fr); gap: 14px; margin-top: 10px; }
+#inspectGrid > div { min-width: 0; }
+#inspectView { touch-action: none; user-select: none; cursor: crosshair; }
+#inspectImage { position: absolute; }
+#inspectGrid input[type=number] { width: 76px; }
+#inspectGrid input:not([type]) { flex: 1; min-width: 110px; }
+#inspectGrid fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+#inspectGrid legend { font-weight: 600; padding: 0; }
+#inspectResult { white-space: pre-wrap; overflow-wrap: anywhere; }
+#diagnosticFeeds { display: grid; gap: 8px; margin-top: 8px; }
+#diagnosticFeeds > div { padding: 8px; background: var(--bg); border-radius: 6px; }
+[aria-disabled=true] { opacity: .6; }
+@media (max-width: 760px) {
+  #inspectGrid { grid-template-columns: minmax(0, 1fr); }
+  .views, .controls { grid-template-columns: minmax(0, 1fr); }
+  .session label { margin-left: 0; }
+}
 </style>
 </head>
 <body>
@@ -100,6 +119,77 @@ button:disabled { opacity: .5; cursor: default; }
       <button id="displayOpen">View snapshot</button>
       <button id="otherOpen" hidden>View other display</button>
     </div>
+    <div class="session">
+      <b>Control</b>
+      <span class="chip" id="controlState">Checking…</span>
+      <span class="muted" id="controlDetail"></span>
+      <label for="controlTTL">Duration</label>
+      <select id="controlTTL"><option value="60">1 minute</option><option value="180">3 minutes</option><option value="300">5 minutes</option></select>
+      <button id="reserveControl" disabled>Reserve</button>
+      <button id="releaseControl" hidden>Release</button>
+      <button id="takeControl" hidden>Take control</button>
+    </div>
+    <details id="inspect">
+      <summary>Read text and verify actions</summary>
+      <div id="inspectGrid">
+        <div>
+          <div class="view" id="inspectView">
+            <img id="inspectImage" alt="" draggable="false">
+            <svg id="inspectOverlay" aria-hidden="true"></svg>
+            <div class="msg" id="inspectMessage">Loading snapshot…</div>
+          </div>
+          <div class="row"><button id="inspectRefresh">Refresh snapshot</button><span id="inspectSource" class="muted"></span></div>
+          <div class="muted">Drag to select a region. A single click sets a target without sending input. Checks use live frames.</div>
+        </div>
+        <div>
+          <fieldset id="inspectFields">
+            <legend>Watch a region</legend>
+            <div class="row">
+              <label>X <input id="regionX" type="number" min="0"></label>
+              <label>Y <input id="regionY" type="number" min="0"></label>
+              <label>Width <input id="regionW" type="number" min="1"></label>
+              <label>Height <input id="regionH" type="number" min="1"></label>
+              <button id="regionReset">Full screen</button>
+            </div>
+            <div class="row">
+              <label>Timeout (s) <input id="inspectTimeout" type="number" min="1" max="300" value="30"></label>
+              <label>Stable (ms) <input id="inspectStable" type="number" min="0" max="300000" value="0"></label>
+              <button data-check="change">Wait for change</button>
+            </div>
+            <div id="ocrTools">
+              <div class="row">
+                <label for="targetText">Text</label>
+                <input id="targetText" placeholder="Boot Menu" autocomplete="off">
+                <button data-check="read">Read text</button>
+                <button data-check="find">Find</button>
+                <button data-check="text">Wait for text</button>
+              </div>
+            </div>
+            <p class="muted" id="ocrHint" hidden>Install Tesseract and language data to read or search text.</p>
+            <div id="verifyControls" hidden>
+              <b>Send once and verify</b>
+              <div class="muted" id="verificationHint">Look for new text from the field above. Leave it empty to check for a visual change.</div>
+              <div class="row">
+                <input id="verifyKeys" aria-label="Key combination to verify" placeholder="Key combination, e.g. f12" autocomplete="off">
+                <button data-check="press">Press and verify</button>
+              </div>
+              <div class="row" id="verifyPointer">
+                <label>Target X <input id="clickX" type="number" min="0"></label>
+                <label>Target Y <input id="clickY" type="number" min="0"></label>
+                <button data-check="click">Click and verify</button>
+              </div>
+            </div>
+          </fieldset>
+          <div class="row"><span id="inspectStatus" role="status" class="muted"></span><button id="stopCheck" hidden>Stop waiting</button></div>
+          <pre id="inspectResult" hidden></pre>
+        </div>
+      </div>
+    </details>
+    <details id="diagnostics">
+      <summary>Connection diagnostics</summary>
+      <div class="row"><button id="diagnose">Run checks</button><span class="muted" role="status" id="diagnosticStatus"></span></div>
+      <div id="diagnosticFeeds"></div>
+    </details>
     <details id="historyPanel" hidden>
       <summary>Recent screen changes</summary>
       <div id="historyStrip"></div>
@@ -108,7 +198,7 @@ button:disabled { opacity: .5; cursor: default; }
   <div class="panel" id="compare"><b>Comparison</b><span id="cmpSummary" class="muted">…</span><span class="score" id="cmpScore"></span></div>
 
   <div class="panel" id="activity">
-    <h2>Agent activity <small>MCP tool calls and actions from this page, live. Watching here does not take the JetKVM web session.</small></h2>
+    <h2>Agent activity <small>Live MCP and web actions. Arguments and results stay private.</small></h2>
     <div id="agentBanner"></div>
     <div id="actList"><span class="muted">No action yet.</span></div>
   </div>
@@ -233,9 +323,11 @@ button:disabled { opacity: .5; cursor: default; }
 <script>
 const $ = (id) => document.getElementById(id);
 const toast = (t, bad) => { const e = $("toast"); e.textContent = t; e.style.background = bad ? "var(--bad)" : ""; e.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("show"), 3500); };
+let controlToken = "";
 async function api(path, opts = {}) {
   const o = { ...opts };
   if (o.json !== undefined) { o.method = o.method || "POST"; o.headers = { "Content-Type": "application/json" }; o.body = JSON.stringify(o.json); delete o.json; }
+  if (controlToken) o.headers = { ...o.headers, "X-KVM-Control": controlToken };
   const r = await fetch(path, o);
   const ct = r.headers.get("Content-Type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
@@ -253,6 +345,7 @@ function stream(img, url, msg) {
 }
 function configureSources(s) {
   const caps = s.capabilities;
+  $("mcpCmd").textContent = `claude mcp add --transport http kvm-eye ${location.origin}/mcp` + (s.authRequired ? ` --header "Authorization: Bearer <token>"` : "");
   const camera = s.webcam !== "none";
   const screen = camera && s.vision;
   const panel = (id, show) => { $(id).closest(".panel").hidden = !show; };
@@ -264,6 +357,11 @@ function configureSources(s) {
   for (const option of $("displayMode").options) {
     option.disabled = !({auto:true, hdmi:caps.video, screen, webcam:camera})[option.value];
   }
+  $("ocrTools").hidden = !caps.ocr;
+  $("ocrHint").hidden = caps.ocr;
+  if (!caps.ocr) $("verificationHint").textContent = "Verify a visual change on the selected display.";
+  $("verifyControls").hidden = !caps.input;
+  $("verifyPointer").hidden = !caps.pointer;
   panel("captureBtn", caps.input);
   panel("atxRow", caps.jetkvm);
   panel("mediaInfo", caps.media);
@@ -404,16 +502,24 @@ const HID = (() => {
   return m;
 })();
 let capturing = false, lastEsc = 0;
-function setCapture(on) { capturing = on; $("captureBtn").classList.toggle("on", on); $("hdmiView").classList.toggle("capture", on); $("captureBtn").textContent = on ? "Capturing keyboard" : "Capture keyboard"; }
+function setCapture(on) { if (!on) releaseKeys(); capturing = on; $("captureBtn").classList.toggle("on", on); $("hdmiView").classList.toggle("capture", on); $("captureBtn").textContent = on ? "Capturing keyboard" : "Capture keyboard"; }
 $("captureBtn").onclick = () => setCapture(!capturing);
-const sendKey = (code, press) => { const key = HID[code]; if (key) api("/api/input/keypress", { json: { key, press } }).catch(e => toast(e.message, true)); };
+let keyQueue = Promise.resolve();
+const heldKeys = new Set();
+function sendKey(code, press) {
+  const key = HID[code];
+  if (!key || (!press && !heldKeys.has(code))) return;
+  if (press) heldKeys.add(code); else heldKeys.delete(code);
+  keyQueue = keyQueue.then(() => api("/api/input/keypress", {json:{key,press}})).catch(e => toast(e.message, true));
+}
+function releaseKeys() { for (const code of heldKeys) sendKey(code, false); }
 document.addEventListener("keydown", (e) => {
   if (!capturing) return;
   if (e.code === "Escape") { const now = Date.now(); if (now - lastEsc < 600) { setCapture(false); sendKey("Escape", false); return; } lastEsc = now; }
   e.preventDefault(); if (!e.repeat) sendKey(e.code, true);
 });
 document.addEventListener("keyup", (e) => { if (!capturing) return; e.preventDefault(); sendKey(e.code, false); });
-window.addEventListener("blur", () => { if (capturing) Object.keys(HID).filter(c => /Control|Shift|Alt|Meta/.test(c)).forEach(c => sendKey(c, false)); });
+window.addEventListener("blur", releaseKeys);
 
 document.querySelectorAll("[data-keys]").forEach(b => b.onclick = () => api("/api/input/press_key", { json: { keys: b.dataset.keys } }).then(() => toast("Sent " + b.dataset.keys)).catch(e => toast(e.message, true)));
 $("typeBtn").onclick = () => { const text = $("typeText").value; if (!text) return; api("/api/input/type_text", { json: { text } }).then(() => { toast("Typed"); $("typeText").value = ""; }).catch(e => toast(e.message, true)); };
@@ -490,6 +596,7 @@ $("uploadBtn").onclick = () => {
   const f = $("uploadFile").files[0]; if (!f) return;
   const xhr = new XMLHttpRequest();
   xhr.open("POST", "/api/media/upload?name=" + encodeURIComponent(f.name));
+  if (controlToken) xhr.setRequestHeader("X-KVM-Control", controlToken);
   $("uploadProgress").hidden = false;
   xhr.upload.onprogress = (e) => { $("uploadProgress").max = e.total; $("uploadProgress").value = e.loaded; $("uploadInfo").textContent = `Sending to kvm-eye: ${(e.loaded / 1e6).toFixed(0)} / ${(e.total / 1e6).toFixed(0)} MB`; };
   xhr.onload = () => { if (xhr.status < 300) { toast("Received, uploading to the JetKVM"); refreshMedia(); } else toast(xhr.responseText, true); };
@@ -522,16 +629,11 @@ $("rpcBtn").onclick = async () => {
   catch (e) { $("rpcOut").textContent = e.message; }
 };
 
-$("mcpCmd").textContent = `claude mcp add --transport http kvm-eye ${location.origin}/mcp` + (document.cookie.includes("kvm_eye") ? ` --header "Authorization: Bearer <token>"` : "");
+
 
 // Live activity (Server-Sent Events).
 const actList = $("actList");
 let actCount = 0, bannerTimer = null;
-function argText(a) {
-  if (a === undefined || a === null) return "";
-  if (typeof a === "string") return a;
-  return Object.entries(a).map(([k, v]) => `${k}=${typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v)}`).join(" ");
-}
 function addAct(ev, fresh) {
   if (actCount === 0) actList.innerHTML = "";
   actCount++;
@@ -540,8 +642,7 @@ function addAct(ev, fresh) {
   const t = new Date(ev.time).toLocaleTimeString();
   const who = ev.source === "mcp" ? (ev.client || "agent") : "web";
   d.innerHTML = `<span class="t">${t}</span><span class="who ${ev.source}">${esc(who)}</span>
-    <span class="what"><b>${esc(ev.tool)}</b> ${esc(argText(ev.args)).slice(0, 300)}
-    ${ev.result ? `<span class="r">${ev.error ? "⚠ " : ""}${esc(ev.result.replace(/\s+/g, " ")).slice(0, 200)}</span>` : ""}</span>
+    <span class="what"><b>${esc(ev.tool)}</b> <span class="${ev.error ? "bad" : "muted"}">${ev.error ? "Failed · " : ""}${Math.round(ev.durationMs)} ms</span></span>
     ${ev.hasImage ? `<img loading="lazy" src="/api/activity/${ev.id}" alt="">` : "<span></span>"}`;
   const img = d.querySelector("img");
   if (img) img.onclick = () => { $("lightbox").querySelector("img").src = img.src; $("lightbox").classList.add("on"); };
@@ -562,5 +663,6 @@ api("/api/activity").then(list => list.forEach(ev => addAct(ev, false))).catch((
   es.onerror = () => { es.close(); setTimeout(sse, 3000); };
 })();
 </script>
+<script src="/console.js"></script>
 </body>
 </html>

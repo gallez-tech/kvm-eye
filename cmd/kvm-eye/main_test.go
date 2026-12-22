@@ -21,6 +21,8 @@ import (
 func TestHelpOmitsPrivateVideoURLs(t *testing.T) {
 	const viewer = "https://vdo.ninja/?view=private-camera&password=private-password"
 	t.Setenv("KVM_EYE_WEBCAM", viewer)
+	t.Setenv("KVM_EYE_KVM_INPUT", "https://private-controller/api/input")
+	t.Setenv("KVM_EYE_JETKVM", "private-address")
 	t.Setenv("KVM_EYE_KVM_VIDEO", "vdo:private-video")
 	fs, cfg := flags("serve")
 	var output bytes.Buffer
