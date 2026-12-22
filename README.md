@@ -80,7 +80,9 @@ For V4L2, the user that runs kvm-eye needs access to the camera (group `video`).
 
 ## Release builds
 
-The Release workflow runs both test suites on Blacksmith. Pushes to `main`
+The Release workflow tests the portable build on native arm64 and amd64
+Blacksmith runners and runs the vision build with Go's race detector on
+amd64. Pushes to `main`
 and manual runs produce a `kvm-eye-snapshot` artifact kept for seven days.
 Pushing a version tag such as `v0.2.0` publishes the archives and SHA-256
 checksums to GitHub Releases. Tags such as `v0.2.0-rc.1` create prereleases.
