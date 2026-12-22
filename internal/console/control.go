@@ -1,0 +1,168 @@
+// Package console shares display, input and coordination across HTTP and MCP.
+package console
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/gallez-tech/kvm-eye/internal/eye"
+	"github.com/gallez-tech/kvm-eye/internal/kvm"
+	"github.com/gallez-tech/kvm-eye/internal/ocr"
+)
+
+type Console struct {
+	Eye                   *eye.Eye
+	Controls              kvm.Controls
+	Control               Control
+	OCR                   *ocr.Engine
+	VideoKind, CameraKind string
+	FFmpeg                string
+}
+
+// Owner is derived from the transport, never a caller-provided display name.
+// A session pointer also distinguishes stdio connections without a session ID.
+type Owner struct {
+	Web     string
+	Session interface{ Wait() error }
+}
+
+type Status struct {
+	Held      bool      `json:"held"`
+	By        string    `json:"by,omitempty"`
+	Yours     bool      `json:"yours"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	Busy      bool      `json:"busy"`
+}
+
+type Grant struct {
+	Status
+	Token string `json:"token,omitempty"`
+}
+
+var ErrReserved = errors.New("control is reserved by another client")
+var ErrBusy = errors.New("another operation is in progress")
+
+// Control is a process-local, optional reservation. Even without a reservation,
+// a verified action owns the input path until it completes or is canceled.
+type Control struct {
+	mu      sync.Mutex
+	owner   Owner
+	expires time.Time
+	timer   *time.Timer
+	active  context.CancelFunc
+}
+
+func (c *Control) clear() {
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	if c.active != nil {
+		c.active()
+	}
+	c.owner, c.expires = Owner{}, time.Time{}
+}
+
+func (c *Control) expire() {
+	if !c.expires.IsZero() && !time.Now().Before(c.expires) {
+		c.clear()
+	}
+}
+
+func (c *Control) status(o Owner) Status {
+	s := Status{Held: c.owner != (Owner{}), ExpiresAt: c.expires, Busy: c.active != nil}
+	if s.Held {
+		s.Yours = o == c.owner
+		s.By = "web"
+		if c.owner.Session != nil {
+			s.By = "mcp"
+		}
+	}
+	return s
+}
+
+func (c *Control) Status(o Owner) Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expire()
+	return c.status(o)
+}
+
+func (c *Control) Acquire(o Owner, seconds int, takeover bool) (Grant, error) {
+	if seconds < 0 || seconds > 300 {
+		return Grant{}, errors.New("ttl must be 0 (default) or between 1 and 300 seconds")
+	}
+	if seconds == 0 {
+		seconds = 60
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expire()
+	s := c.status(o)
+	if !s.Yours {
+		if takeover {
+			c.clear()
+		} else if s.Held {
+			return Grant{}, ErrReserved
+		} else if s.Busy {
+			return Grant{}, ErrBusy
+		}
+		if o.Session == nil {
+			o.Web = rand.Text()
+		}
+	}
+	c.owner = o
+	ttl := time.Duration(seconds) * time.Second
+	c.expires = time.Now().Add(ttl)
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.timer = time.AfterFunc(ttl, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.expire()
+	})
+	return Grant{Status: c.status(o), Token: o.Web}, nil
+}
+
+func (c *Control) Release(o Owner) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expire()
+	if c.owner == (Owner{}) {
+		return nil
+	}
+	if c.owner != o {
+		return ErrReserved
+	}
+	c.clear()
+	return nil
+}
+
+// Begin never holds the mutex while the device is performing an operation.
+// The next caller must wait for the canceled operation to unwind on takeover.
+func (c *Control) Begin(ctx context.Context, o Owner) (context.Context, func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expire()
+	if c.owner != (Owner{}) && c.owner != o {
+		return nil, nil, ErrReserved
+	}
+	if c.active != nil {
+		return nil, nil, ErrBusy
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	c.active = cancel
+	return ctx, sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		cancel()
+		c.active = nil
+	}), nil
+}
