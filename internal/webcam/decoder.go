@@ -85,7 +85,7 @@ func (c *Camera) decodeTrack(parent context.Context, track *webrtc.TrackRemote, 
 			err = e
 			break
 		}
-		if err = c.readJPEG(part); err != nil {
+		if err = c.readJPEG(part, time.Now()); err != nil {
 			break
 		}
 		watchdog.Reset(15 * time.Second)

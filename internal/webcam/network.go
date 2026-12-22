@@ -5,16 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
 	"image/jpeg"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gallez-tech/kvm-eye/internal/display"
 )
 
 const maxJPEG = 16 << 20
@@ -59,7 +59,7 @@ func (c *Camera) Validate() error {
 	return nil
 }
 
-func (c *Camera) readJPEG(r io.Reader) error {
+func (c *Camera) readJPEG(r io.Reader, at time.Time) error {
 	data, err := io.ReadAll(io.LimitReader(r, maxJPEG+1))
 	if err != nil || len(data) > maxJPEG || !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
 		return errors.New("invalid or oversized JPEG frame")
@@ -68,7 +68,7 @@ func (c *Camera) readJPEG(r io.Reader) error {
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 32<<20 {
 		return errors.New("invalid JPEG dimensions")
 	}
-	c.publish(data)
+	c.publishAt(data, at)
 	return nil
 }
 
@@ -97,6 +97,7 @@ func (c *Camera) requestFrames(parent context.Context, client *http.Client) erro
 	if err != nil {
 		return errors.New("invalid HTTP feed URL")
 	}
+	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("cannot connect to HTTP video feed")
@@ -107,7 +108,7 @@ func (c *Camera) requestFrames(parent context.Context, client *http.Client) erro
 	}
 	typ, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if typ != "multipart/x-mixed-replace" {
-		return c.readJPEG(resp.Body)
+		return c.readJPEG(resp.Body, start)
 	}
 	if params["boundary"] == "" {
 		return errors.New("missing MJPEG boundary")
@@ -118,7 +119,7 @@ func (c *Camera) requestFrames(parent context.Context, client *http.Client) erro
 		if err != nil {
 			return errors.New("MJPEG stream ended")
 		}
-		if err = c.readJPEG(part); err != nil {
+		if err = c.readJPEG(part, time.Now()); err != nil {
 			return err
 		}
 		timeout.Reset(15 * time.Second)
@@ -134,29 +135,15 @@ func (c *Camera) Screenshot(ctx context.Context, region string) ([]byte, error) 
 	if err != nil || region == "" {
 		return data, err
 	}
-	parts := strings.Split(region, ",")
-	var v [4]int
-	if len(parts) != 4 {
-		return nil, errors.New("region requires x,y,width,height")
-	}
-	for i, p := range parts {
-		v[i], err = strconv.Atoi(strings.TrimSpace(p))
-		if err != nil || v[i] < 0 || v[i] > 65535 {
-			return nil, errors.New("invalid region")
-		}
-	}
-	rect := image.Rect(v[0], v[1], v[0]+v[2], v[1]+v[3])
-	img, err := jpeg.Decode(bytes.NewReader(data))
+	r, err := display.ParseRegion(region)
 	if err != nil {
 		return nil, err
 	}
-	if rect.Empty() || !rect.In(img.Bounds()) {
-		return nil, errors.New("region outside video frame")
+	crop, err := r.Decode(data)
+	if err != nil {
+		return nil, err
 	}
 	var out bytes.Buffer
-	crop := img.(interface {
-		SubImage(image.Rectangle) image.Image
-	}).SubImage(rect)
 	err = jpeg.Encode(&out, crop, &jpeg.Options{Quality: 90})
 	return out.Bytes(), err
 }

@@ -132,6 +132,10 @@ func TestReceiver(t *testing.T) {
 					if seq < 2 {
 						continue
 					}
+					stats := c.Stats()
+					if stats.Link == nil || stats.Interface != "lo" || stats.State != "live" || !strings.EqualFold(stats.Codec, "video/"+tc.codec) || stats.Frames < 2 {
+						t.Fatalf("incomplete WebRTC diagnostics: %+v", stats)
+					}
 					cancel()
 					select {
 					case <-done:

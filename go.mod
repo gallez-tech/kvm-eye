@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/pion/rtcp v1.2.19
+	github.com/pion/stun/v4 v4.0.1
 	github.com/pion/webrtc/v4 v4.2.24
 	github.com/steveseguin/ninjasdk/go v0.0.0-20261109012924-c0f326583b96
 	github.com/vladimirvivien/go4vl v0.8.3
@@ -25,7 +26,6 @@ require (
 	github.com/pion/sctp v1.12.0 // indirect
 	github.com/pion/sdp/v3 v3.0.20 // indirect
 	github.com/pion/srtp/v3 v3.1.3 // indirect
-	github.com/pion/stun/v4 v4.0.1 // indirect
 	github.com/pion/transport/v5 v5.1.1 // indirect
 	github.com/pion/turn/v5 v5.1.2 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect

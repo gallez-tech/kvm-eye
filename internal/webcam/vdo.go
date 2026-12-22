@@ -93,7 +93,17 @@ func (c *Camera) viewerOptions(u *url.URL) (vdoninja.Options, error) {
 		}
 		opts.Host = host
 	}
-	if name := c.cfg.VDOInterface; name != "" {
+	if err := configureICE(c.cfg.ICEFile, &opts); err != nil {
+		return opts, err
+	}
+	name := c.cfg.VDOInterface
+	if name == "auto" {
+		name = routeInterface()
+	}
+	c.mu.Lock()
+	c.stats.iface = name
+	c.mu.Unlock()
+	if name != "" {
 		iface, err := net.InterfaceByName(name)
 		if err != nil {
 			return opts, fmt.Errorf("VDO.Ninja interface %q: %w", name, err)
@@ -140,7 +150,7 @@ func (c *Camera) view(ctx context.Context, id, room string, opts vdoninja.Option
 	}
 	_, err := sdk.View(ctx, id, vdoninja.ViewOptions{Audio: vdoninja.Bool(false), Downloads: vdoninja.Bool(false)})
 	if err != nil && !errors.Is(err, vdoninja.ErrStreamNotYetAvailable) {
-		return fmt.Errorf("VDO.Ninja view: %w", err)
+		return errors.New("VDO.Ninja stream request failed")
 	}
 	// The SDK keeps pending requests alive even when View times out.
 	select {
@@ -153,6 +163,16 @@ func (c *Camera) view(ctx context.Context, id, room string, opts vdoninja.Option
 		if conn == nil {
 			return errors.New("VDO.Ninja peer disconnected")
 		}
+		c.mu.Lock()
+		c.stats.codec = ev.Track.Codec().MimeType
+		c.stats.quality = func() *vdoninja.PeerQuality { return sdk.PeerQualityOf(ev.UUID) }
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			c.stats.quality = nil
+			c.stats.codec = ""
+			c.mu.Unlock()
+		}()
 		return c.decodeTrack(ctx, ev.Track, conn.PeerConnection())
 	}
 }

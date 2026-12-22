@@ -19,6 +19,7 @@ import (
 type Config struct {
 	Device       string // /dev/video0, HTTP(S) URL or vdo:streamID
 	FFmpeg       string
+	ICEFile      string // STUN and TURN overrides for both receivers
 	VDOInterface string // optional local interface for WebRTC candidates
 	Width        int    // 1920
 	Height       int    // 1080
@@ -35,6 +36,7 @@ type Camera struct {
 	at      time.Time
 	seq     uint64
 	err     error
+	stats   receiverStats
 	changed chan struct{} // closed and replaced on each new frame
 }
 
@@ -61,6 +63,9 @@ func (c *Camera) Run(ctx context.Context) {
 		}
 		c.mu.Lock()
 		c.err = err
+		c.stats.reconnects++
+		close(c.changed)
+		c.changed = make(chan struct{})
 		c.mu.Unlock()
 		c.log.Warn("webcam capture stopped, retrying", "source", c.Kind(), "err", err)
 		select {
@@ -108,10 +113,12 @@ func (c *Camera) capture(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (c *Camera) publish(buf []byte) {
+func (c *Camera) publish(buf []byte) { c.publishAt(buf, time.Now()) }
+
+func (c *Camera) publishAt(buf []byte, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.frame, c.at, c.err = buf, time.Now(), nil
+	c.frame, c.at, c.err = buf, at, nil
 	c.seq++
 	close(c.changed)
 	c.changed = make(chan struct{})
