@@ -15,6 +15,7 @@ typedef struct {
 	int   cls;      // yolo class id (COCO: 62 tv, 63 laptop)
 	float conf;     // yolo confidence
 	int   inliers;  // feature match inliers (method 4)
+	int   refined;  // 1 when the corners were fitted to the screen edges
 	char  err[256]; // error text, empty when no error
 } kve_quad;
 

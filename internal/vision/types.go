@@ -25,6 +25,7 @@ type Quad struct {
 	Method  string   `json:"method,omitempty"`
 	Box     *Box     `json:"box,omitempty"`
 	Inliers int      `json:"inliers,omitempty"`
+	Refined bool     `json:"refined"` // corners fitted to the screen edges
 	Note    string   `json:"note,omitempty"`
 }
 

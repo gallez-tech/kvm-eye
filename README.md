@@ -141,7 +141,14 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 3. Every fifth round, ORB features of the HDMI picture are matched in the
    webcam frame; a plausible homography with enough inliers wins, as it is
    exact.
-4. A good result is kept while the screen is dark (sleep, reboot) and small
+4. The corners are then fitted to the real screen edges: along each side,
+   the strongest step from a bright inside band to a darker outside band
+   (3 to 9 px each side, on max(R, G, B) so that a blue picture is not
+   mistaken for a grey bezel) is searched, a robust line (Huber) is fitted
+   through those points, and the corners are where the four lines cross.
+   Three passes narrow the search from 9% to about 1% of the screen size.
+   `KVE_DEBUG=1` prints the fitted points.
+5. A good result is kept while the screen is dark (sleep, reboot) and small
    moves are smoothed.
 
 ## Development

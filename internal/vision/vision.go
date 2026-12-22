@@ -42,6 +42,7 @@ func fromQuad(q *C.kve_quad) Quad {
 			Class: className(int(q.cls)), Confidence: float64(q.conf)}
 	}
 	r.Inliers = int(q.inliers)
+	r.Refined = q.refined == 1
 	r.Note = C.GoString(&q.err[0])
 	return r
 }

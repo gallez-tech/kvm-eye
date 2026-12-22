@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -288,10 +289,129 @@ bool run_yolo(const cv::Mat& img, const char* model, float conf_min, kve_quad* o
 	return true;
 }
 
+// Brightness for screen edges: max(B, G, R). A blue or coloured screen is
+// bright here even when its grey level equals that of the bezel.
+cv::Mat value_channel(const cv::Mat& bgr) {
+	std::vector<cv::Mat> ch;
+	cv::split(bgr, ch);
+	cv::Mat v = cv::max(ch[0], cv::max(ch[1], ch[2]));
+	return v;
+}
+
+// Intersection of two lines given as fitLine vectors (vx, vy, x0, y0).
+bool intersect(const cv::Vec4f& a, const cv::Vec4f& b, cv::Point2f& out) {
+	double den = a[0] * b[1] - a[1] * b[0];
+	if (std::fabs(den) < 1e-6) return false;
+	double t = ((b[2] - a[2]) * b[1] - (b[3] - a[3]) * b[0]) / den;
+	out = cv::Point2f((float)(a[2] + t * a[0]), (float)(a[3] + t * a[1]));
+	return true;
+}
+
+// Refine a quad (top-left, top-right, bottom-right, bottom-left, full
+// resolution) to the real edges of the screen: along each side, find where
+// the picture steps from the lit screen (inside) to the dark bezel (outside),
+// fit a line through those points (Huber, robust to cables in front), and
+// take the corners where the four lines cross. Returns false and keeps q when
+// the edges are not clear enough.
+bool refine_quad(const cv::Mat& gray, std::vector<cv::Point2f>& q) {
+	cv::Mat g;
+	cv::GaussianBlur(gray, g, cv::Size(3, 3), 0);
+	auto cur = q;
+	for (int iter = 0; iter < 3; iter++) {
+		cv::Point2f c = (cur[0] + cur[1] + cur[2] + cur[3]) * 0.25f;
+		double w = (cv::norm(cur[1] - cur[0]) + cv::norm(cur[2] - cur[3])) / 2;
+		double h = (cv::norm(cur[3] - cur[0]) + cv::norm(cur[2] - cur[1])) / 2;
+		double R = std::max(4.0, std::min(w, h) * (iter == 0 ? 0.09 : iter == 1 ? 0.03 : 0.012));
+		std::vector<cv::Vec4f> lines(4);
+		int good = 0;
+		for (int i = 0; i < 4; i++) {
+			cv::Point2f a = cur[i], b = cur[(i + 1) % 4];
+			cv::Point2f d = b - a;
+			float len = std::sqrt(d.dot(d));
+			if (len < 10) return false;
+			d *= 1.0f / len;
+			cv::Point2f n(-d.y, d.x);
+			if (n.dot((a + b) * 0.5f - c) < 0) n = -n; // outward
+			std::vector<cv::Point2f> pts;
+			const int N = 80;
+			for (int k = 0; k < N; k++) {
+				float t = 0.05f + 0.90f * k / (N - 1);
+				cv::Point2f p = a + (b - a) * t;
+				// Step detector on bands: mean brightness 3-9 px inside minus
+				// 3-9 px outside. A thin dark rim in front of a bright window
+				// does not pass (its outside band is bright).
+				auto at = [&](cv::Point2f x, float& v) {
+					int xi = cvRound(x.x), yi = cvRound(x.y);
+					if (xi < 0 || yi < 0 || xi >= g.cols || yi >= g.rows) return false;
+					v = g.at<uchar>(yi, xi);
+					return true;
+				};
+				float best = 0;
+				cv::Point2f bestP;
+				for (double sft = -R; sft <= R; sft += 0.5) {
+					cv::Point2f x = p + n * (float)sft;
+					float in = 0, outv = 0, v;
+					bool ok = true;
+					for (int o : {3, 6, 9}) {
+						ok = ok && at(x - n * (float)o, v);
+						in += v;
+						ok = ok && at(x + n * (float)o, v);
+						outv += v;
+					}
+					if (!ok) continue;
+					float step = (in - outv) / 3.0f;
+					if (step > best) {
+						best = step;
+						bestP = x;
+					}
+				}
+				if (best > 12) pts.push_back(bestP);
+			}
+			if ((int)pts.size() < N * 0.3) {
+				// Keep the current side.
+				lines[i] = cv::Vec4f(d.x, d.y, a.x, a.y);
+				continue;
+			}
+			cv::fitLine(pts, lines[i], cv::DIST_HUBER, 0, 0.01, 0.01);
+			good++;
+			if (std::getenv("KVE_DEBUG")) {
+				std::sort(pts.begin(), pts.end(), [&](auto& u, auto& v) { return (u - a).dot(d) < (v - a).dot(d); });
+				std::fprintf(stderr, "iter %d side %d R=%.0f pts=%zu first=(%.0f,%.0f) mid=(%.0f,%.0f) last=(%.0f,%.0f)\n", iter, i, R,
+				             pts.size(), pts.front().x, pts.front().y, pts[pts.size() / 2].x, pts[pts.size() / 2].y,
+				             pts.back().x, pts.back().y);
+			}
+		}
+		if (good < 3) return false;
+		std::vector<cv::Point2f> nq(4);
+		for (int i = 0; i < 4; i++) {
+			if (!intersect(lines[(i + 3) % 4], lines[i], nq[i])) return false;
+		}
+		for (int i = 0; i < 4; i++) {
+			if (cv::norm(nq[i] - cur[i]) > R * 2.5) return false; // ran off to another edge
+		}
+		if (!geom_ok(nq)) return false;
+		cur = nq;
+	}
+	q = cur;
+	return true;
+}
+
 void fill(kve_quad* out, const std::vector<cv::Point2f>& pts, double scale, cv::Point2f off) {
 	for (int i = 0; i < 4; i++) {
 		out->pts[2 * i] = (float)(pts[i].x / scale + off.x);
 		out->pts[2 * i + 1] = (float)(pts[i].y / scale + off.y);
+	}
+}
+
+void refine_out(const cv::Mat& gray, kve_quad* out) {
+	std::vector<cv::Point2f> q(4);
+	for (int i = 0; i < 4; i++) q[i] = cv::Point2f(out->pts[2 * i], out->pts[2 * i + 1]);
+	if (refine_quad(gray, q)) {
+		for (int i = 0; i < 4; i++) {
+			out->pts[2 * i] = q[i].x;
+			out->pts[2 * i + 1] = q[i].y;
+		}
+		out->refined = 1;
 	}
 }
 
@@ -335,6 +455,7 @@ void kve_detect(const unsigned char* jpg, int len, const char* model, float conf
 			out->score = (float)std::min(1.0, c.score);
 			out->found = 1;
 			out->method = haveBox ? 2 : 1;
+			refine_out(value_channel(img), out);
 			return;
 		}
 		if (haveBox) {
@@ -346,6 +467,7 @@ void kve_detect(const unsigned char* jpg, int len, const char* model, float conf
 			out->score = out->conf * 0.5f;
 			out->found = 1;
 			out->method = 3;
+			refine_out(value_channel(img), out);
 		}
 	} catch (const cv::Exception& e) {
 		set_err(out->err, e.what());
@@ -410,6 +532,7 @@ void kve_locate(const unsigned char* scene, int slen, const unsigned char* ref, 
 		bool shape = geom_ok(proj);
 		out->found = (inl >= 12 && out->score >= 0.3f && shape) ? 1 : 0;
 		out->method = 4;
+		if (out->found) refine_out(value_channel(decode(scene, slen)), out);
 		if (!out->found)
 			set_err(out->err, std::string(shape ? "weak match: " : "implausible shape, ") + std::to_string(inl) + " inliers");
 	} catch (const cv::Exception& e) {
