@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,17 +23,22 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
+	"github.com/gallez-tech/kvm-eye/internal/webcam"
 )
 
 func TestDetectPreservesManualCorners(t *testing.T) {
-	e := eye.New(nil, nil, eye.Options{}, nil)
+	if !vision.Available {
+		t.Skip("screen calibration requires OpenCV")
+	}
+	cam := webcam.New(webcam.Config{Device: "http://camera.invalid"}, nil)
+	e := eye.New(cam, nil, eye.Options{}, nil)
 	points := [4]vision.Point{{}, {X: 100}, {X: 100, Y: 60}, {Y: 60}}
 	e.Pin(points)
 	handler := (&Server{Console: &console.Console{Eye: e}, Log: slog.Default()}).Handler()
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/detect", nil))
 	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatal("detection should fail without a camera", w.Code)
+		t.Fatal("detection should fail before the first camera frame", w.Code)
 	}
 	if q, _, pinned, _ := e.Quad(); !pinned || q.Points != points {
 		t.Fatal("one-off detection cleared the manual corners")
@@ -119,10 +125,18 @@ func TestVideoWithoutController(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || !status.Capabilities["video"] || status.Capabilities["jetkvm"] || status.Capabilities["input"] {
 		t.Fatal(w.Body.String())
 	}
+	if status.Webcam != "none" || status.Capabilities["webcam"] || status.Capabilities["screen"] || status.Capabilities["compare"] || !slices.Equal(status.DisplaySources, []string{"auto", "hdmi"}) {
+		t.Fatal("unexpected camera capabilities", w.Body.String())
+	}
+	for _, path := range []string{"/snap/webcam.jpg", "/snap/screen.jpg", "/stream/webcam.mjpg", "/stream/screen.mjpg", "/api/compare"} {
+		if w = get("GET", path); w.Code != http.StatusNotImplemented {
+			t.Fatal(path, w.Code)
+		}
+	}
 	if w = get("GET", "/snap/hdmi.jpg?region=0,0,20,20"); w.Code != 200 || w.Body.String() != "frame:0,0,20,20" {
 		t.Fatal(w)
 	}
-	for _, path := range []string{"/api/input/keypress", "/api/rpc", "/api/media/mount"} {
+	for _, path := range []string{"/api/input/keypress", "/api/rpc", "/api/media/mount", "/api/detect", "/api/quad"} {
 		if w = get("POST", path); w.Code != 501 {
 			t.Fatal(path, w.Code)
 		}
@@ -132,9 +146,9 @@ func TestVideoWithoutController(t *testing.T) {
 func TestDisplayRoutes(t *testing.T) {
 	var buf bytes.Buffer
 	jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 64, 36)), nil)
-	m := display.New(func(context.Context) display.Input { return display.Input{HDMI: buf.Bytes()} }, time.Minute)
-	go m.Run(t.Context())
-	mux := (&Server{Console: &console.Console{Eye: &eye.Eye{Display: m}}, Log: slog.Default()}).Handler()
+	e := eye.New(nil, testVideo(func() []byte { return buf.Bytes() }), eye.Options{History: time.Minute}, nil)
+	go e.Run(t.Context())
+	mux := (&Server{Console: &console.Console{Eye: e}, Log: slog.Default()}).Handler()
 	request := func(method, path, body string, want int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(t.Context())
@@ -147,6 +161,8 @@ func TestDisplayRoutes(t *testing.T) {
 	}
 	request("POST", "/api/display", `{"source":"nope"}`, 400)
 	request("POST", "/api/display", `{"source":"hdmi"}`, 200)
+	request("POST", "/api/display", `{"source":"webcam"}`, 400)
+	request("POST", "/api/display", `{"source":"screen"}`, 400)
 	request("POST", "/api/display/wait/black", `{"timeout":2}`, 200)
 	request("POST", "/api/display/wait/change", `{"threshold":3}`, 400)
 	if !bytes.Equal(request("GET", "/snap/display.jpg", "", 200), buf.Bytes()) {

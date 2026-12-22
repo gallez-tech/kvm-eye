@@ -26,7 +26,7 @@ func (s *Server) displayRoutes(mux *http.ServeMux) {
 			httpErr(w, err, 400)
 			return
 		}
-		if err := m.Select(a.Source); err != nil {
+		if err := s.Eye.SelectDisplay(a.Source); err != nil {
 			httpErr(w, err, 400)
 			return
 		}
@@ -44,7 +44,7 @@ func (s *Server) displayRoutes(mux *http.ServeMux) {
 		}
 		writeFrame(w, r, f)
 	})
-	mux.HandleFunc("POST /api/display/wait/{event}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/display/wait/{event}", s.require(s.Eye.HasDisplay(), func(w http.ResponseWriter, r *http.Request) {
 		var o display.WaitOptions
 		if !readOptions(w, r, &o) {
 			return
@@ -59,7 +59,7 @@ func (s *Server) displayRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, f)
-	})
+	}))
 	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		seconds, err := strconv.Atoi(q.Get("seconds"))

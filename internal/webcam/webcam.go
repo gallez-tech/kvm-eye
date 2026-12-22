@@ -42,9 +42,6 @@ type Camera struct {
 
 // New returns a camera; call Run to start capturing.
 func New(cfg Config, log *slog.Logger) *Camera {
-	if cfg.Device == "" {
-		cfg.Device = "/dev/video0"
-	}
 	if cfg.Width == 0 {
 		cfg.Width, cfg.Height = 1920, 1080
 	}
@@ -67,7 +64,7 @@ func (c *Camera) Run(ctx context.Context) {
 		close(c.changed)
 		c.changed = make(chan struct{})
 		c.mu.Unlock()
-		c.log.Warn("webcam capture stopped, retrying", "source", c.Kind(), "err", err)
+		c.log.Warn("video capture stopped, retrying", "source", c.Kind(), "err", err)
 		select {
 		case <-ctx.Done():
 			return
@@ -100,7 +97,7 @@ func (c *Camera) capture(ctx context.Context) error {
 		return fmt.Errorf("start: %w", err)
 	}
 	defer dev.Stop()
-	c.log.Info("webcam started", "device", c.cfg.Device, "width", pf.Width, "height", pf.Height)
+	c.log.Info("V4L2 capture started", "device", c.cfg.Device, "width", pf.Width, "height", pf.Height)
 	for frame, err := range dev.Frames(ctx) {
 		if err != nil {
 			return err
@@ -125,7 +122,7 @@ func (c *Camera) publishAt(buf []byte, at time.Time) {
 }
 
 // ErrNotReady means capture has not yet produced a frame or reported an error.
-var ErrNotReady = errors.New("webcam: no frame yet")
+var ErrNotReady = errors.New("video source: no frame yet")
 
 // Frame returns the latest JPEG frame and its time.
 func (c *Camera) Frame() ([]byte, time.Time, error) {
@@ -138,7 +135,7 @@ func (c *Camera) Frame() ([]byte, time.Time, error) {
 		return nil, time.Time{}, ErrNotReady
 	}
 	if time.Since(c.at) > 5*time.Second {
-		return c.frame, c.at, fmt.Errorf("webcam: last frame is %s old (%v)", time.Since(c.at).Round(time.Second), c.err)
+		return c.frame, c.at, fmt.Errorf("video source: last frame is %s old (%v)", time.Since(c.at).Round(time.Second), c.err)
 	}
 	return c.frame, c.at, nil
 }

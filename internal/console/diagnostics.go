@@ -76,7 +76,7 @@ func (c *Console) Diagnose(ctx context.Context) Diagnostics {
 	}
 	if r.Camera == nil && r.Video == nil && c.Controls.Input == nil {
 		r.OK = false
-		r.Hints = append(r.Hints, "Configure a KVM, a video source or a webcam.")
+		r.Hints = append(r.Hints, "Configure a device with -jetkvm, -kvm-video, -kvm-input or -webcam.")
 	}
 	for i, feed := range []*webcam.Stats{r.Video, r.Camera} {
 		if feed == nil || feed.State == "live" {

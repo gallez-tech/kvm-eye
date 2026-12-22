@@ -1,6 +1,5 @@
-// Command kvm-eye watches a computer through a JetKVM and a webcam pointed
-// at its built-in screen: web UI, MJPEG streams, HDMI versus webcam
-// comparison, virtual media, and an MCP server for AI agents.
+// Command kvm-eye watches and controls a computer through a JetKVM or
+// independent video and input devices. A panel camera is optional.
 package main
 
 import (
@@ -38,7 +37,7 @@ import (
 
 var version = "dev" // set by -ldflags
 
-const usage = `kvm-eye: JetKVM + webcam screen view, comparison and MCP server.
+const usage = `kvm-eye: KVM console and MCP server with an optional panel camera.
 
 Usage:
   kvm-eye serve    [flags]   web UI, streams, JSON API and MCP (Streamable HTTP at /mcp)
@@ -99,16 +98,16 @@ func flags(name string) (*flag.FlagSet, *config) {
 	fs.StringVar(&c.jetkvm, "jetkvm", "", "JetKVM address, e.g. 192.168.1.50; empty for none (KVM_EYE_JETKVM)")
 	fs.StringVar(&c.tokenFile, "token-file", env("KVM_EYE_TOKEN_FILE", home+"/.config/kvm-eye/jetkvm.token"), "file with the JetKVM API token; JETKVM_TOKEN wins (KVM_EYE_TOKEN_FILE)")
 	fs.StringVar(&c.authFile, "auth-file", env("KVM_EYE_AUTH_FILE", ""), "file with a token required by the web UI and /mcp (KVM_EYE_AUTH_FILE)")
-	fs.StringVar(&c.device, "webcam", "/dev/video0", "V4L2 path, HTTP JPEG/MJPEG URL, vdo:streamID or VDO.Ninja viewer link (KVM_EYE_WEBCAM)")
+	fs.StringVar(&c.device, "webcam", "", "optional panel camera: V4L2 path, HTTP JPEG/MJPEG URL, vdo:streamID, VDO.Ninja viewer link or none (KVM_EYE_WEBCAM, default off)")
 	// PrintDefaults includes registration-time values. Load private viewer
 	// URLs afterwards so neither help nor parse errors print them.
 	c.input = env("KVM_EYE_KVM_INPUT", c.input)
 	c.jetkvm = env("KVM_EYE_JETKVM", c.jetkvm)
 	c.video = env("KVM_EYE_KVM_VIDEO", c.video)
 	c.device = env("KVM_EYE_WEBCAM", c.device)
-	fs.BoolVar(&c.noWebcam, "no-webcam", false, "run without a webcam")
-	fs.StringVar(&c.size, "size", env("KVM_EYE_SIZE", "1920x1080"), "webcam size (MJPEG)")
-	fs.IntVar(&c.fps, "fps", 30, "webcam frame rate")
+	fs.BoolVar(&c.noWebcam, "no-webcam", false, "disable the panel camera even if configured")
+	fs.StringVar(&c.size, "size", env("KVM_EYE_SIZE", "1920x1080"), "V4L2 capture size (MJPEG)")
+	fs.IntVar(&c.fps, "fps", 30, "capture frame rate")
 	fs.StringVar(&c.model, "model", env("KVM_EYE_MODEL", home+"/.local/share/kvm-eye/models/yolo11n.onnx"), "YOLO ONNX model; empty or missing file for OpenCV only (KVM_EYE_MODEL)")
 	fs.Float64Var(&c.minConf, "min-conf", 0.25, "YOLO minimum confidence")
 	fs.BoolVar(&c.debug, "debug", false, "debug logs")
@@ -117,6 +116,13 @@ func flags(name string) (*flag.FlagSet, *config) {
 		fs.PrintDefaults()
 	}
 	return fs, c
+}
+
+func (c *config) webcamDevice() string {
+	if c.noWebcam || c.device == "none" {
+		return ""
+	}
+	return c.device
 }
 
 func main() {
@@ -232,12 +238,17 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 	}
 	displayOnly := cmd == "snapshot" && len(args) > 0 && args[0] == "display"
 	hdmiOnly := cmd == "snapshot" && len(args) > 0 && args[0] == "hdmi"
-	if !hdmiOnly && !c.noWebcam && c.device != "" {
-		f, err := start(c.device)
+	opts := eye.Options{MinConf: c.minConf, History: c.history}
+	if device := c.webcamDevice(); !hdmiOnly && device != "" {
+		f, err := start(device)
 		if err != nil {
 			return configError("webcam", err)
 		}
 		cam, camKind = f, f.Kind()
+		if vision.Available {
+			opts.Calibration = eye.CalibrationPath(c.calibrationDir, device)
+			opts.Model = c.model
+		}
 	}
 	if c.video == "none" {
 		video = nil
@@ -258,17 +269,13 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 			}
 		}
 	}
-	model := c.model
-	if !vision.Available || cam == nil {
-		model = ""
-	}
-	if model != "" {
-		if _, err := os.Stat(model); err != nil {
-			log.Warn("YOLO model not found, OpenCV detector only", "model", model)
-			model = ""
+	if opts.Model != "" {
+		if _, err := os.Stat(opts.Model); err != nil {
+			log.Warn("YOLO model not found, OpenCV detector only", "model", opts.Model)
+			opts.Model = ""
 		}
 	}
-	e := eye.New(cam, video, eye.Options{Model: model, MinConf: c.minConf, History: c.history, Calibration: eye.CalibrationPath(c.calibrationDir, c.device)}, log)
+	e := eye.New(cam, video, opts, log)
 	if cmd == "snapshot" {
 		return snapshot(ctx, args, e)
 	}
@@ -323,7 +330,13 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 			defer cancel()
 			_ = hs.Shutdown(sctx)
 		}()
-		log.Info("kvm-eye listening", "addr", c.listen, "jetkvm", jet != nil, "webcam", camKind, "video", videoKind, "yolo", model != "", "auth", auth != "")
+		if cam != nil {
+			log = log.With("webcam", camKind, "yolo", opts.Model != "")
+		}
+		log.Info("kvm-eye listening", "addr", c.listen, "jetkvm", jet != nil, "video", videoKind, "auth", auth != "")
+		if !e.HasDisplay() && controls.Input == nil {
+			log.Warn("no devices configured (use -jetkvm, -kvm-video, -kvm-input or -webcam)")
+		}
 		if auth == "" && !strings.HasPrefix(c.listen, "127.") && !strings.HasPrefix(c.listen, "localhost") {
 			log.Warn("listening beyond localhost without -auth-file: anyone on the network can drive the computer")
 		}
@@ -366,14 +379,14 @@ func snapshotCorners(e *eye.Eye) (vision.Quad, error) {
 }
 
 func displaySnapshot(ctx context.Context, e *eye.Eye) (display.Frame, error) {
-	if e.Cam == nil && !e.HasVideo() {
-		return display.Frame{}, errors.New("no video source")
+	if !e.HasDisplay() {
+		return display.Frame{}, errors.New("no video source configured (use -jetkvm, -kvm-video or -webcam)")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
 		f := e.Display.Capture(ctx)
-		tryPanel := vision.Available && e.Cam != nil && (f.Source == "webcam" || f.Source == "hdmi" && f.Black)
+		tryPanel := e.HasScreen() && (f.Source == "webcam" || f.Source == "hdmi" && f.Black)
 		if f.Live && !tryPanel {
 			return f, nil
 		}
@@ -414,7 +427,7 @@ func snapshot(ctx context.Context, args []string, e *eye.Eye) int {
 	var err error
 	if what != "hdmi" && what != "display" {
 		if e.Cam == nil {
-			fmt.Fprintln(os.Stderr, "no webcam")
+			fmt.Fprintln(os.Stderr, "no panel camera configured (use -webcam or choose a display or hdmi snapshot)")
 			return 1
 		}
 		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)

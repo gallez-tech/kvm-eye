@@ -59,33 +59,33 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /", http.FileServerFS(ui))
 
 	mux.HandleFunc("GET /api/status", s.status)
-	mux.HandleFunc("GET /snap/webcam.jpg", s.snap(func(r *http.Request) ([]byte, error) {
+	mux.HandleFunc("GET /snap/webcam.jpg", s.require(s.Eye.Cam != nil, s.snap(func(r *http.Request) ([]byte, error) {
 		return s.Eye.Webcam(r.URL.Query().Get("overlay") != "0")
-	}))
-	mux.HandleFunc("GET /snap/screen.jpg", s.snap(func(*http.Request) ([]byte, error) { return s.Eye.Screen() }))
+	})))
+	mux.HandleFunc("GET /snap/screen.jpg", s.require(s.Eye.HasScreen(), s.snap(func(*http.Request) ([]byte, error) { return s.Eye.Screen() })))
 	mux.HandleFunc("GET /snap/hdmi.jpg", s.snap(func(r *http.Request) ([]byte, error) {
 		return s.Eye.Screenshot(r.Context(), r.URL.Query().Get("region"))
 	}))
-	mux.HandleFunc("GET /stream/webcam.mjpg", s.streamWebcam(false))
-	mux.HandleFunc("GET /stream/screen.mjpg", s.streamWebcam(true))
+	mux.HandleFunc("GET /stream/webcam.mjpg", s.require(s.Eye.Cam != nil, s.streamWebcam(false)))
+	mux.HandleFunc("GET /stream/screen.mjpg", s.require(s.Eye.HasScreen(), s.streamWebcam(true)))
 	mux.HandleFunc("GET /stream/hdmi.mjpg", s.streamHDMI)
 
-	mux.HandleFunc("GET /api/compare", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/compare", s.require(s.Eye.HasScreen() && s.Eye.HasVideo(), func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.Eye.Compare(r.Context()))
-	})
-	mux.HandleFunc("POST /api/detect", s.mutation("detect_screen", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /api/detect", s.require(s.Eye.HasScreen(), s.mutation("detect_screen", func(w http.ResponseWriter, r *http.Request) {
 		q, err := s.Eye.Detect()
 		if err != nil {
 			httpErr(w, err, http.StatusUnprocessableEntity)
 			return
 		}
 		writeJSON(w, q)
-	}))
-	mux.HandleFunc("POST /api/quad", s.mutation("set_screen_corners", s.setQuad))
-	mux.HandleFunc("DELETE /api/quad", s.mutation("set_screen_corners", func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("POST /api/quad", s.require(s.Eye.HasScreen(), s.mutation("set_screen_corners", s.setQuad)))
+	mux.HandleFunc("DELETE /api/quad", s.require(s.Eye.HasScreen(), s.mutation("set_screen_corners", func(w http.ResponseWriter, r *http.Request) {
 		s.Eye.Unpin()
 		writeJSON(w, map[string]string{"status": "automatic"})
-	}))
+	})))
 
 	// JetKVM: any method, input, power, media.
 	mux.HandleFunc("POST /api/rpc", s.require(s.Controls.Jet != nil, s.mutation("rpc", s.rpc)))
@@ -237,10 +237,11 @@ func (s *Server) require(available bool, h http.HandlerFunc) http.HandlerFunc {
 }
 
 type statusReply struct {
-	AuthRequired bool            `json:"authRequired"`
-	VideoKind    string          `json:"videoSource"`
-	CameraKind   string          `json:"cameraSource"`
-	Capabilities map[string]bool `json:"capabilities"`
+	AuthRequired   bool            `json:"authRequired"`
+	VideoKind      string          `json:"videoSource"`
+	CameraKind     string          `json:"cameraSource"`
+	DisplaySources []string        `json:"displaySources"`
+	Capabilities   map[string]bool `json:"capabilities"`
 
 	Version   string          `json:"version"`
 	Vision    bool            `json:"vision"`
@@ -256,9 +257,15 @@ type statusReply struct {
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	rep := statusReply{AuthRequired: s.AuthToken != "", VideoKind: s.VideoKind, CameraKind: s.CameraKind, Capabilities: map[string]bool{
-		"ocr": s.OCR != nil && s.OCR.Available, "video": s.Eye.HasVideo(), "input": s.Controls.Input != nil, "pointer": s.Controls.Pointer, "jetkvm": s.Controls.Jet != nil, "media": s.Media != nil,
-	}, Version: s.Version, Vision: vision.Available, KVMURL: s.KVMURL}
+	rep := statusReply{
+		AuthRequired: s.AuthToken != "", VideoKind: s.VideoKind, CameraKind: s.CameraKind,
+		DisplaySources: s.Eye.DisplaySources(), Version: s.Version, Vision: vision.Available, KVMURL: s.KVMURL,
+		Capabilities: map[string]bool{
+			"video": s.Eye.HasVideo(), "webcam": s.Eye.Cam != nil, "screen": s.Eye.HasScreen(),
+			"compare": s.Eye.HasScreen() && s.Eye.HasVideo(), "ocr": s.OCR != nil && s.OCR.Available,
+			"input": s.Controls.Input != nil, "pointer": s.Controls.Pointer, "jetkvm": s.Controls.Jet != nil, "media": s.Media != nil,
+		},
+	}
 	q, at, pinned, qerr := s.Eye.Quad()
 	rep.Quad, rep.Pinned, rep.QuadError = q, pinned, qerr
 	if !at.IsZero() {
@@ -342,10 +349,6 @@ func (m *mjpegWriter) write(img []byte) error {
 // straightened screen. ?fps= limits the rate (default 15, screen 8).
 func (s *Server) streamWebcam(screen bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.Eye.Cam == nil {
-			httpErr(w, errors.New("no webcam"), http.StatusServiceUnavailable)
-			return
-		}
 		fps := 15.0
 		if screen {
 			fps = 8

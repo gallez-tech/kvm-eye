@@ -8,6 +8,8 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,75 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
 )
+
+func TestOptionalWebcam(t *testing.T) {
+	for _, cmd := range []string{"serve", "mcp", "snapshot", "doctor", "read"} {
+		t.Run(cmd, func(t *testing.T) {
+			for _, tc := range []struct {
+				env  string
+				args []string
+				want string
+			}{
+				{"", nil, ""},
+				{"", []string{"-jetkvm", "desktop"}, ""},
+				{"", []string{"-kvm-video", "/dev/video0"}, ""},
+				{"", []string{"-kvm-video", "none", "-kvm-input", "http://controller"}, ""},
+				{"none", nil, ""},
+				{"vdo:panel", nil, "vdo:panel"},
+				{"vdo:panel", []string{"-webcam", "none"}, ""},
+				{"vdo:panel", []string{"-webcam="}, ""},
+				{"vdo:panel", []string{"-no-webcam"}, ""},
+				{"none", []string{"-webcam", "/dev/video0"}, "/dev/video0"},
+				{"", []string{"-webcam", "http://camera/image.jpg", "-no-webcam"}, ""},
+			} {
+				t.Setenv("KVM_EYE_WEBCAM", tc.env)
+				fs, cfg := flags(cmd)
+				if err := fs.Parse(tc.args); err != nil {
+					t.Fatal(err)
+				}
+				if got := cfg.webcamDevice(); got != tc.want {
+					t.Fatalf("env=%q args=%q: got %q, want %q", tc.env, tc.args, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestKVMVideoAlone(t *testing.T) {
+	for _, key := range []string{"KVM_EYE_WEBCAM", "KVM_EYE_JETKVM", "KVM_EYE_KVM_INPUT", "KVM_EYE_KVM_VIDEO"} {
+		t.Setenv(key, "")
+	}
+	frame, err := os.ReadFile("../../internal/ocr/testdata/boot.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	video := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write(frame)
+	}))
+	defer video.Close()
+	for _, cmd := range []string{"doctor", "snapshot"} {
+		fs, cfg := flags(cmd)
+		if err := fs.Parse([]string{"-kvm-video", video.URL, "-tesseract", "none"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		var args []string
+		if cmd == "snapshot" {
+			args = []string{"display", filepath.Join(t.TempDir(), "display.jpg")}
+		}
+		code := run(ctx, cmd, args, cfg, slog.New(slog.DiscardHandler))
+		cancel()
+		if code != 0 {
+			t.Fatalf("%s failed without a panel camera", cmd)
+		}
+		if cmd == "snapshot" {
+			if got, err := os.ReadFile(args[1]); err != nil || !bytes.Equal(got, frame) {
+				t.Fatal("expected the original KVM picture", err)
+			}
+		}
+	}
+}
 
 func TestHelpOmitsPrivateVideoURLs(t *testing.T) {
 	const viewer = "https://vdo.ninja/?view=private-camera&password=private-password"

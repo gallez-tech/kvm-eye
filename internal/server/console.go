@@ -105,9 +105,12 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, s.Control.Status(o))
 	}))
-	mux.HandleFunc("POST /api/display/read", s.logged("read_screen_text", query(s.Read)))
-	mux.HandleFunc("POST /api/display/find", s.logged("find_text", query(s.Find)))
-	mux.HandleFunc("POST /api/display/wait/text", s.logged("wait_for_text", query(s.WaitText)))
-	mux.HandleFunc("POST /api/input/press_and_wait", s.require(s.Controls.Input != nil, s.mutation("press_and_wait", action(s.Press))))
-	mux.HandleFunc("POST /api/input/click_and_wait", s.require(s.Controls.Input != nil && s.Controls.Pointer, s.mutation("click_and_wait", action(s.Click))))
+	display := s.Eye.HasDisplay()
+	mux.HandleFunc("POST /api/display/read", s.require(display, s.logged("read_screen_text", query(s.Read))))
+	mux.HandleFunc("POST /api/display/find", s.require(display, s.logged("find_text", query(s.Find))))
+	mux.HandleFunc("POST /api/display/wait/text", s.require(display, s.logged("wait_for_text", query(s.WaitText))))
+	canPress := display && s.Controls.Input != nil
+	canClick := s.Eye.HasVideo() && s.Controls.Input != nil && s.Controls.Pointer
+	mux.HandleFunc("POST /api/input/press_and_wait", s.require(canPress, s.mutation("press_and_wait", action(s.Press))))
+	mux.HandleFunc("POST /api/input/click_and_wait", s.require(canClick, s.mutation("click_and_wait", action(s.Click))))
 }

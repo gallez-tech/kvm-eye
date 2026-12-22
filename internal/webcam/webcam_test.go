@@ -7,6 +7,17 @@ import (
 	"time"
 )
 
+func TestDeviceMustBeExplicit(t *testing.T) {
+	for _, device := range []string{"", "none"} {
+		if err := New(Config{Device: device}, nil).Validate(); err == nil {
+			t.Errorf("device %q unexpectedly enabled capture", device)
+		}
+	}
+	if err := New(Config{Device: "/dev/video0"}, nil).Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFrameFreshnessAndCancellation(t *testing.T) {
 	c := New(Config{}, nil)
 	if _, _, err := c.Frame(); err == nil {

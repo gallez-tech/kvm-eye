@@ -106,17 +106,12 @@ button:disabled { opacity: .5; cursor: default; }
 </header>
 <main>
   <div class="panel">
-    <div class="row">
-      <label for="displayMode"><b>Selected display</b></label>
-      <select id="displayMode">
-        <option value="auto">Automatic</option>
-        <option value="hdmi">KVM video</option>
-        <option value="screen">Built-in screen</option>
-        <option value="webcam">Raw webcam</option>
-      </select>
+    <div class="row" id="displayControls" hidden>
+      <label for="displayMode" id="displayLabel"><b>Selected display</b></label>
+      <select id="displayMode"></select>
       <span class="chip" id="displayState">Waiting for picture</span>
       <span id="displayWhy" class="muted"></span>
-      <button id="displayOpen">View snapshot</button>
+      <button id="displayOpen" disabled>View snapshot</button>
       <button id="otherOpen" hidden>View other display</button>
     </div>
     <div class="session">
@@ -129,7 +124,7 @@ button:disabled { opacity: .5; cursor: default; }
       <button id="releaseControl" hidden>Release</button>
       <button id="takeControl" hidden>Take control</button>
     </div>
-    <details id="inspect">
+    <details id="inspect" hidden>
       <summary>Read text and verify actions</summary>
       <div id="inspectGrid">
         <div>
@@ -195,7 +190,7 @@ button:disabled { opacity: .5; cursor: default; }
       <div id="historyStrip"></div>
     </details>
   </div>
-  <div class="panel" id="compare"><b>Comparison</b><span id="cmpSummary" class="muted">…</span><span class="score" id="cmpScore"></span></div>
+  <div class="panel" id="compare" hidden><b>Comparison</b><span id="cmpSummary" class="muted">…</span><span class="score" id="cmpScore"></span></div>
 
   <div class="panel" id="activity">
     <h2>Agent activity <small>Live MCP and web actions. Arguments and results stay private.</small></h2>
@@ -203,7 +198,7 @@ button:disabled { opacity: .5; cursor: default; }
     <div id="actList"><span class="muted">No action yet.</span></div>
   </div>
 
-  <div class="views">
+  <div class="views" id="views" hidden>
     <div class="panel">
       <h2>KVM video <small id="hdmiInfo"></small></h2>
       <div class="view" id="hdmiView" tabindex="0" title="Click to click on the computer (needs the absolute mouse). Focus and turn on keyboard capture to type.">
@@ -346,22 +341,23 @@ function stream(img, url, msg) {
 function configureSources(s) {
   const caps = s.capabilities;
   $("mcpCmd").textContent = `claude mcp add --transport http kvm-eye ${location.origin}/mcp` + (s.authRequired ? ` --header "Authorization: Bearer <token>"` : "");
-  const camera = s.webcam !== "none";
-  const screen = camera && s.vision;
+  const display = caps.video || caps.webcam;
   const panel = (id, show) => { $(id).closest(".panel").hidden = !show; };
   panel("hdmiImg", caps.video);
-  panel("camImg", camera);
-  panel("screenImg", screen);
-  $("detectBtn").closest(".row").hidden = !screen;
-  $("compare").hidden = !screen || !caps.video;
-  for (const option of $("displayMode").options) {
-    option.disabled = !({auto:true, hdmi:caps.video, screen, webcam:camera})[option.value];
-  }
+  panel("camImg", caps.webcam);
+  panel("screenImg", caps.screen);
+  $("views").hidden = !display;
+  $("detectBtn").closest(".row").hidden = !caps.screen;
+  $("compare").hidden = !caps.compare;
+  $("displayControls").hidden = $("inspect").hidden = !display;
+  mode.replaceChildren(...s.displaySources.map(source => new Option(labels[source], source)));
+  // With a single picture, Automatic and the only source are equivalent.
+  $("displayLabel").hidden = mode.hidden = s.displaySources.length <= 2;
   $("ocrTools").hidden = !caps.ocr;
   $("ocrHint").hidden = caps.ocr;
   if (!caps.ocr) $("verificationHint").textContent = "Verify a visual change on the selected display.";
   $("verifyControls").hidden = !caps.input;
-  $("verifyPointer").hidden = !caps.pointer;
+  $("verifyPointer").hidden = !caps.pointer || !caps.video;
   panel("captureBtn", caps.input);
   panel("atxRow", caps.jetkvm);
   panel("mediaInfo", caps.media);
@@ -369,9 +365,17 @@ function configureSources(s) {
   $("kvmlink").hidden = !s.kvmUrl;
   if (!caps.pointer) $("hdmiView").title = "View only";
   if (caps.video) stream($("hdmiImg"), "/stream/hdmi.mjpg", $("hdmiMsg"));
-  if (camera) {
-    stream($("camImg"), "/stream/webcam.mjpg", $("camMsg"));
-    if (s.vision) stream($("screenImg"), "/stream/screen.mjpg", $("screenMsg"));
+  if (caps.webcam) stream($("camImg"), "/stream/webcam.mjpg", $("camMsg"));
+  if (caps.screen) stream($("screenImg"), "/stream/screen.mjpg", $("screenMsg"));
+  if (caps.compare) { refreshCompare(); setInterval(refreshCompare, 6000); }
+  if (display) {
+    refreshDisplay();
+    refreshHistory();
+    setInterval(() => {
+      if (document.hidden) return;
+      refreshDisplay();
+      if ($("historyPanel").open) refreshHistory();
+    }, 2000);
   }
   if (caps.media) { refreshMedia(); setInterval(refreshMedia, 15000); }
 }
@@ -387,11 +391,12 @@ async function refreshStatus() {
     const v = k.VideoState || {};
     const chips = [];
     chips.push(`<span class="chip">v${s.version}</span>`);
+    if (!s.capabilities.video && !s.capabilities.webcam && !s.capabilities.input) chips.push('<span class="chip warn">No devices configured. Open Connection diagnostics for setup help.</span>');
     if (s.kvmError) chips.push(`<span class="chip bad">JetKVM: ${esc(s.kvmError)}</span>`);
     if (v.ready !== undefined) chips.push(`<span class="chip ${v.ready ? "ok" : "warn"}">HDMI <b>${v.ready ? v.width + "×" + v.height : "no signal"}</b></span>`);
-    if (s.webcam !== "none") chips.push(`<span class="chip ${s.webcam === "ok" ? "ok" : "warn"}">Webcam <b>${esc(s.webcam)}</b></span>`);
+    if (s.capabilities.webcam) chips.push(`<span class="chip ${s.webcam === "ok" ? "ok" : "warn"}">Webcam <b>${esc(s.webcam)}</b></span>`);
     const q = s.quad || {};
-    if (s.webcam !== "none" && s.vision) chips.push(`<span class="chip ${q.found ? "ok" : "warn"}">Screen <b>${q.found ? (esc(q.method) + " " + Math.round(q.score * 100) + "%") : "not found"}</b>${s.pinned ? " (manual)" : ""}</span>`);
+    if (s.capabilities.screen) chips.push(`<span class="chip ${q.found ? "ok" : "warn"}">Screen <b>${q.found ? (esc(q.method) + " " + Math.round(q.score * 100) + "%") : "not found"}</b>${s.pinned ? " (manual)" : ""}</span>`);
     if (k.VirtualMediaState) chips.push(`<span class="chip">Media <b>${esc(k.VirtualMediaState.filename || k.VirtualMediaState.url || "mounted")}</b></span>`);
     if (k.UsbDevices) chips.push(`<span class="chip">USB <b>${Object.entries(k.UsbDevices).filter(([, on]) => on).map(([n]) => n.replace(/_/g, " ")).join(", ") || "none"}</b></span>`);
     if (k.ATXState) chips.push(`<span class="chip">Power LED <b>${k.ATXState.power ? "on" : "off"}</b></span>`);
@@ -418,11 +423,10 @@ async function refreshCompare() {
     $("cmpScore").textContent = c.similarity ? `similarity ${Math.round(c.similarity.score * 100)}%` : "";
   } catch (e) { $("cmpSummary").textContent = e.message; }
 }
-setInterval(refreshCompare, 6000); refreshCompare();
 
 // Display selection is shared with MCP and does not redirect input.
 const mode = $("displayMode");
-const labels = {hdmi:"KVM video", screen:"Built-in screen", webcam:"Webcam"};
+const labels = {auto:"Automatic", hdmi:"KVM video", screen:"Built-in screen", webcam:"Raw webcam"};
 function openSnapshot(url) {
   $("lightbox").querySelector("img").src = url;
   $("lightbox").classList.add("on");
@@ -477,13 +481,6 @@ async function refreshHistory() {
   } catch(e) { $("historyStrip").textContent = e.message; }
 }
 $("historyPanel").ontoggle = refreshHistory;
-refreshHistory();
-refreshDisplay();
-setInterval(() => {
-  if (document.hidden) return;
-  refreshDisplay();
-  if ($("historyPanel").open) refreshHistory();
-}, 2000);
 
 // Keyboard: KeyboardEvent.code -> HID usage.
 const HID = (() => {

@@ -1,13 +1,23 @@
 # kvm-eye
 
-See and drive a computer with a [JetKVM](https://jetkvm.com) or independent video and input devices. Add a camera pointed at the built-in screen.
+See and drive a computer with a [JetKVM](https://jetkvm.com) or independent
+video and input devices. **The webcam is optional and off by default.**
+For a desktop or server, configure the [JetKVM token](#install) and run
+the following commands.
 
-A KVM only sees what the computer sends on its HDMI port. Many laptops show
-nothing there before the operating system starts: no logo, no boot menu, no
-BIOS, no installer (seen on a Lenovo ThinkPad E15 Gen 3). kvm-eye adds a
-webcam, finds the screen in the picture, straightens it, and compares it with
-the HDMI capture, so you, a script or an AI agent always know what the
-computer shows.
+```sh
+kvm-eye doctor -jetkvm 192.168.1.50
+kvm-eye serve -jetkvm 192.168.1.50
+```
+
+Open `http://127.0.0.1:8090`. The KVM feed supports snapshots, OCR, screen
+waits, history and verified input without a camera. The portable `nocv`
+build is enough for this setup. If you're running the v0.3.0 binaries,
+add `-no-webcam` to both commands to disable the default camera.
+
+Some laptops show the boot menu or installer only on their built-in screen.
+Add `-webcam /dev/video0` or `-webcam vdo:STREAM_ID` to watch that panel.
+The vision build can straighten it and compare it with HDMI.
 
 - **Web UI**: HDMI stream, straightened built-in screen, webcam with the
   detection drawn over it, comparison verdict, keyboard capture, text and key
@@ -41,8 +51,8 @@ computer shows.
 
 - Linux. Local cameras must deliver MJPEG (tested with a Logitech C922).
   HTTP video and VDO.Ninja can run without any local camera.
-- A JetKVM with firmware 0.5.13 or later (HTTP API). Optional: kvm-eye runs
-  with a webcam only.
+- For JetKVM, use firmware 0.5.13 or later (HTTP API). Independent video,
+  input and webcam sources also work without JetKVM.
 - Building from source needs Go 1.27.4+. For vision, add a C++17 compiler
   and OpenCV 5 (Arch Linux `pacman -S opencv`) or use `-tags opencv4` with
   OpenCV 4.6. Setting `CGO_ENABLED=0` builds the portable version.
@@ -68,7 +78,7 @@ run the following commands.
 
 ```sh
 make            # bin/kvm-eye
-make model      # downloads yolo11n.onnx to ~/.local/share/kvm-eye/models
+make model      # optional, for detecting a panel in a webcam picture
 sudo make install
 ```
 
@@ -99,11 +109,11 @@ credentials and mount token files read-only when adding a controller.
 ```sh
 docker build -t kvm-eye:local .
 docker run --rm -p 127.0.0.1:8090:8090 -v kvm-eye-data:/data \
-  kvm-eye:local serve -no-webcam -kvm-video http://encoder/snapshot.jpg
+  kvm-eye:local serve -kvm-video http://encoder/snapshot.jpg
 ```
 
 For a local camera, add `--device /dev/video0 --group-add "$(stat -c %g /dev/video0)"`
-before the image name and remove `-no-webcam`. The volume keeps calibration
+before the image name and `-webcam /dev/video0` after `serve`. The volume keeps calibration
 across restarts.
 
 ## Release builds
@@ -145,7 +155,7 @@ after changing language data. Pass `-ocr-lang eng+fra` with both language
 packs installed, or `-tesseract none` to disable OCR.
 
 ```sh
-kvm-eye read -jetkvm 192.168.1.50 -no-webcam
+kvm-eye read -jetkvm 192.168.1.50
 kvm-eye read -webcam /dev/video0 -region 80,40,640,240 -find 'Boot Menu'
 ```
 
@@ -220,10 +230,12 @@ kvm-eye serve -jetkvm 192.168.1.50 -webcam /dev/video0 -history 2m
 kvm-eye snapshot -jetkvm 192.168.1.50 display selected.jpg
 ```
 
-The **Selected display** menu changes the source shared by the web UI,
-HTTP clients and MCP sessions in this process. It leaves keyboard and
-pointer routing alone. Use `auto`, `hdmi`, `screen` (straightened panel)
-or `webcam` (raw camera). Restarting restores automatic selection.
+The **Selected display** menu appears when there is more than one view.
+It changes the source shared by the web UI, HTTP clients and MCP sessions
+in this process. Keyboard and pointer routing stay the same. Available
+modes are `auto`, `hdmi` (KVM video), `screen` (straightened panel) and
+`webcam` (raw camera), depending on the configured sources and build.
+Restarting restores automatic selection.
 
 Auto prefers the KVM picture. It switches to a lit panel if KVM video
 is black or absent, and can fall back to the raw webcam when neither
@@ -270,7 +282,8 @@ arguments, results or images. `-activity-images` opts into keeping the first
 picture from each MCP response in memory, up to 60 images or 64 MiB.
 Anyone with API access can see those screenshots too.
 
-Manual corners and automatic estimates are saved as private JSON files
+With a panel camera and a vision build, manual corners and automatic
+estimates are saved as private JSON files
 under `$XDG_STATE_HOME/kvm-eye/calibration` (default
 `~/.local/state/kvm-eye/calibration`). The filename hashes the camera
 identifier. No image or viewer URL is stored. Restoration requires matching
@@ -283,9 +296,15 @@ Recalibrate if the camera moves. Set `-calibration-dir` or
 
 ## Mixing video, input and webcams
 
-The KVM video, keyboard/mouse controller and panel camera can come from
-different devices. Existing `-jetkvm` setups keep their defaults. The HTTP
-and MCP names containing `hdmi` always refer to the selected KVM video.
+The KVM video, keyboard/mouse controller and optional panel camera can come
+from different devices. HTTP and MCP names containing `hdmi` always refer
+to the KVM video.
+
+**Upgrading from v0.3.0 or earlier?** If you used the implicit local panel
+camera, add `-webcam /dev/video0` or set `KVM_EYE_WEBCAM=/dev/video0`.
+Explicit camera settings keep working. To override a camera inherited from
+the environment, pass `-webcam none` or `-no-webcam`. This leaves the KVM
+video untouched, even if it uses a local capture card.
 
 ```sh
 # JetKVM plus a phone pointed at the laptop panel
@@ -299,16 +318,18 @@ kvm-eye serve -kvm-video /dev/video2 -kvm-input http://controller/api/input \
   -webcam http://camera/stream.mjpg
 
 # A video feed without a controller or panel camera
-kvm-eye serve -kvm-video http://encoder/snapshot.jpg -no-webcam
+kvm-eye serve -kvm-video http://encoder/snapshot.jpg
 
 # JetKVM keyboard, power and media with an independent video source
-kvm-eye serve -jetkvm 192.168.1.50 -kvm-video vdo:HDMI_ID -webcam /dev/video0
+kvm-eye serve -jetkvm 192.168.1.50 -kvm-video vdo:HDMI_ID
+
+# JetKVM control only, without either video feed
+kvm-eye serve -jetkvm 192.168.1.50 -kvm-video none
 ```
 
 Both video flags accept a V4L2 MJPEG device, an HTTP(S) JPEG snapshot or
 multipart MJPEG endpoint, or a VDO.Ninja viewer link. Identical sources
 share one receiver. Use `-kvm-video none` for control without KVM video.
-The default panel camera is still `/dev/video0`. Use `-no-webcam` if absent.
 The frame rate controls JPEG polling, VDO.Ninja JPEG output and V4L2 capture.
 Network feeds retain their native dimensions.
 
@@ -380,12 +401,13 @@ describes the device methods and token roles.
 kvm-eye serve -jetkvm 192.168.1.50                     # http://127.0.0.1:8090
 kvm-eye serve -jetkvm 192.168.1.50 -listen :8090 -auth-file ~/.config/kvm-eye/web.token
 kvm-eye mcp -jetkvm 192.168.1.50                       # MCP on stdio
-kvm-eye snapshot -jetkvm 192.168.1.50 screen screen.jpg  # hdmi|webcam|screen|overlay
+kvm-eye snapshot -jetkvm 192.168.1.50 display desktop.jpg
+kvm-eye snapshot -webcam /dev/video0 screen panel.jpg
 ```
 
 | Flag | Environment | Default |
 |---|---|---|
-| `-jetkvm` | `KVM_EYE_JETKVM` | none (webcam only) |
+| `-jetkvm` | `KVM_EYE_JETKVM` | none |
 | `-token-file` | `KVM_EYE_TOKEN_FILE`, or the token in `JETKVM_TOKEN` | `~/.config/kvm-eye/jetkvm.token` |
 | `-listen` | `KVM_EYE_LISTEN` | `127.0.0.1:8090` |
 | `-auth-file` | `KVM_EYE_AUTH_FILE` | none |
@@ -397,7 +419,8 @@ kvm-eye snapshot -jetkvm 192.168.1.50 screen screen.jpg  # hdmi|webcam|screen|ov
 | `-tesseract` | `KVM_EYE_TESSERACT` | `tesseract` on PATH |
 | `-ocr-lang` | `KVM_EYE_OCR_LANG` | `eng` |
 | `-activity-images` | | off |
-| `-webcam` | `KVM_EYE_WEBCAM` | `/dev/video0` |
+| `-webcam` | `KVM_EYE_WEBCAM` | none (panel camera off) |
+| `-no-webcam` | | false. When set, disables even an explicitly configured panel camera. |
 | `-size`, `-fps` | `KVM_EYE_SIZE` | `1920x1080`, 30 |
 | `-model` | `KVM_EYE_MODEL` | `~/.local/share/kvm-eye/models/yolo11n.onnx` |
 
@@ -414,6 +437,11 @@ JetKVM.
 A systemd unit is in [`contrib/kvm-eye.service`](contrib/kvm-eye.service).
 
 ## MCP
+
+The server advertises tools for configured sources. For example, a desktop
+with only KVM video has `display_snapshot` and `hdmi_screenshot`. Adding
+a camera enables `webcam_snapshot`. Panel detection, correction and
+comparison also require a vision build.
 
 ```sh
 claude mcp add --transport http kvm-eye http://127.0.0.1:8090/mcp
@@ -446,6 +474,12 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 | `kvm_*` | The JetKVM tools: `kvm_screenshot`, `kvm_click`, `kvm_type_text`, `kvm_press_key`, `kvm_power`, `kvm_mount_image`… |
 
 ## HTTP API
+
+Use `GET /api/status` to discover `displaySources` and the `webcam`, `screen`
+and `compare` capabilities. Selecting an unavailable source returns HTTP 400
+and keeps the current selection. Disabled camera endpoints return HTTP 501.
+With only an input controller, normal input works and operations that need
+a picture (OCR, display waits and verified input) return HTTP 501 immediately.
 
 | Endpoint | |
 |---|---|

@@ -2,7 +2,7 @@
 # Adjust User, the JetKVM address and the listen address, then:
 #   systemctl daemon-reload && systemctl enable --now kvm-eye
 [Unit]
-Description=kvm-eye (JetKVM + webcam screen view and MCP)
+Description=kvm-eye (KVM console and MCP)
 After=network-online.target
 Wants=network-online.target
 
@@ -10,7 +10,9 @@ Wants=network-online.target
 User=kvm-eye
 StateDirectory=kvm-eye
 Environment=KVM_EYE_CALIBRATION_DIR=/var/lib/kvm-eye/calibration
-SupplementaryGroups=video
+# Optional panel camera. Local V4L2 sources also need device access.
+# Environment=KVM_EYE_WEBCAM=/dev/video0
+# SupplementaryGroups=video
 Environment=KVM_EYE_JETKVM=192.168.1.50
 Environment=KVM_EYE_LISTEN=127.0.0.1:8090
 # Environment=KVM_EYE_AUTH_FILE=/home/kvm-eye/.config/kvm-eye/web.token

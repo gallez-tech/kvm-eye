@@ -35,6 +35,9 @@ func (c *Camera) Kind() string {
 }
 
 func (c *Camera) Validate() error {
+	if c.cfg.Device == "" || c.cfg.Device == "none" {
+		return errors.New("no video source configured")
+	}
 	switch c.Kind() {
 	case "vdo":
 		u, err := c.viewer()

@@ -18,13 +18,13 @@ import (
 
 	"github.com/gallez-tech/kvm-eye/internal/activity"
 	"github.com/gallez-tech/kvm-eye/internal/console"
-	"github.com/gallez-tech/kvm-eye/internal/display"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/kvm"
 	"github.com/gallez-tech/kvm-eye/internal/mcpserver"
 	"github.com/gallez-tech/kvm-eye/internal/media"
 	"github.com/gallez-tech/kvm-eye/internal/ocr"
+	"github.com/gallez-tech/kvm-eye/internal/webcam"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -40,7 +40,15 @@ func (i *testInput) Send(_ context.Context, _ string, _ map[string]any) (string,
 	return "private-controller-result", nil
 }
 
+type testVideo func() []byte
+
+func (v testVideo) Screenshot(context.Context, string) ([]byte, error) { return v(), nil }
+
 func testConsole(t *testing.T, in *testInput, change bool) *console.Console {
+	return testConsoleWithCamera(t, in, change, nil)
+}
+
+func testConsoleWithCamera(t *testing.T, in *testInput, change bool, camera eye.FrameSource) *console.Console {
 	t.Helper()
 	var blank bytes.Buffer
 	if err := jpeg.Encode(&blank, image.NewGray(image.Rect(0, 0, 640, 180)), nil); err != nil {
@@ -50,13 +58,13 @@ func testConsole(t *testing.T, in *testInput, change bool) *console.Console {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := eye.New(nil, nil, eye.Options{}, nil)
-	e.Display = display.New(func(context.Context) display.Input {
+	video := testVideo(func() []byte {
 		if change && in.calls.Load() > 0 {
-			return display.Input{HDMI: boot}
+			return boot
 		}
-		return display.Input{HDMI: blank.Bytes()}
-	}, 0)
+		return blank.Bytes()
+	})
+	e := eye.New(camera, video, eye.Options{}, nil)
 	go e.Run(t.Context())
 	return &console.Console{Eye: e, Controls: kvm.Controls{Input: in, Pointer: true}, FFmpeg: "ffmpeg"}
 }
@@ -104,9 +112,29 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any,
 	return text
 }
 
+func TestControlOnly(t *testing.T) {
+	in := &testInput{}
+	c := &console.Console{
+		Eye:      eye.New(nil, nil, eye.Options{}, nil),
+		Controls: kvm.Controls{Input: in, Pointer: true},
+	}
+	h := (&Server{Console: c, Log: slog.Default()}).Handler()
+	for _, path := range []string{
+		"display/read", "display/find", "display/wait/text", "display/wait/change",
+		"input/press_and_wait", "input/click_and_wait",
+	} {
+		web(t, h, "", "POST", "/api/"+path, "{}", http.StatusNotImplemented)
+	}
+	web(t, h, "", "POST", "/api/input/press_key", `{"keys":"f12"}`, http.StatusOK)
+	if in.calls.Load() != 1 {
+		t.Fatal("only the unverified keypress should reach the input controller")
+	}
+}
+
 func TestSharedControlAndPrivacy(t *testing.T) {
 	in := &testInput{}
-	c := testConsole(t, in, true)
+	cam := webcam.New(webcam.Config{Device: "http://camera.invalid"}, nil)
+	c := testConsoleWithCamera(t, in, true, cam)
 	var forwarded atomic.Int32
 	jet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Method string }
@@ -132,15 +160,19 @@ func TestSharedControlAndPrivacy(t *testing.T) {
 	call(t, b, "release_control", nil, true)
 	call(t, b, "display_status", nil, false)
 	call(t, b, "kvm_custom_operation", nil, true)
-	call(t, b, "set_screen_corners", nil, true)
+	call(t, b, "display_select", map[string]any{"source": "webcam"}, true)
+	if c.Eye.HasScreen() {
+		call(t, b, "set_screen_corners", nil, true)
+		web(t, h, "", "POST", "/api/detect", "{}", 409)
+		web(t, h, "", "POST", "/api/quad", "{}", 409)
+		web(t, h, "", "DELETE", "/api/quad", "", 409)
+	}
 	call(t, b, "jetkvm_rpc", map[string]any{"method": "reboot"}, true)
 	call(t, b, "kvm_input", map[string]any{"tool": "type_text", "args": map[string]any{"text": "private-mcp-text"}}, true)
-	for _, path := range []string{"display", "detect", "quad", "input/keypress", "input/press_key", "input/press_and_wait", "input/click_and_wait", "rpc", "media/upload", "media/mount", "media/unmount", "control"} {
+	for _, path := range []string{"display", "input/keypress", "input/press_key", "input/press_and_wait", "input/click_and_wait", "rpc", "media/upload", "media/mount", "media/unmount", "control"} {
 		web(t, h, "", "POST", "/api/"+path, `{}`, 409)
 	}
-	for _, path := range []string{"control", "quad"} {
-		web(t, h, "", "DELETE", "/api/"+path, "", 409)
-	}
+	web(t, h, "", "DELETE", "/api/control", "", 409)
 	if in.calls.Load() != 0 || forwarded.Load() != 0 {
 		t.Fatal("unauthorized operation reached device")
 	}

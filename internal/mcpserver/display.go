@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gallez-tech/kvm-eye/internal/display"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type selectArgs struct {
-	Source string `json:"source" jsonschema:"auto, hdmi, screen or webcam. Shared until changed or restarted."`
+	Source string `json:"source" jsonschema:"Choose a configured source. Shared until changed or restarted."`
 }
 
 type regionWaitArgs struct {
@@ -42,7 +43,19 @@ func displayResult(frames ...display.Frame) *mcp.CallToolResult {
 	return res
 }
 
-func addDisplayTools(s *tools, m *display.Monitor) {
+func addDisplayTools(s *tools) {
+	e := s.console.Eye
+	m := e.Display
+	if e.HasVideo() {
+		addLocal(s, "hdmi_screenshot", "Screenshot of the configured KVM video, in source pixels.", func(ctx context.Context, a hdmiArgs) (*mcp.CallToolResult, error) {
+			img, err := e.Screenshot(ctx, a.Region)
+			if err != nil {
+				return nil, err
+			}
+			return imageResult(img, "HDMI picture"), nil
+		})
+	}
+
 	addLocal(s, "display_snapshot", "Selected display and source metadata. A second image shows a differing display. Never act on stale images.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
 		f, err := m.Current(ctx)
 		if err != nil {
@@ -61,8 +74,9 @@ func addDisplayTools(s *tools, m *display.Monitor) {
 		data, _ := json.Marshal(f)
 		return textResult(string(data)), nil
 	})
-	addMutation(s, "display_select", "Set the shared display source. Does not change input routing.", func(ctx context.Context, a selectArgs) (*mcp.CallToolResult, error) {
-		if err := m.Select(a.Source); err != nil {
+	selectDescription := "Set the shared display source (" + strings.Join(e.DisplaySources(), ", ") + "). Input routing stays the same."
+	addMutation(s, "display_select", selectDescription, func(ctx context.Context, a selectArgs) (*mcp.CallToolResult, error) {
+		if err := e.SelectDisplay(a.Source); err != nil {
 			return nil, err
 		}
 		return textResult("display selection: " + a.Source), nil
@@ -75,6 +89,9 @@ func addDisplayTools(s *tools, m *display.Monitor) {
 		return displayResult(f), nil
 	})
 	for name, event := range map[string]string{"wait_for_screen_change": "change", "wait_for_stable_screen": "stable", "wait_for_hdmi": "hdmi", "wait_for_black_screen": "black"} {
+		if event == "hdmi" && !e.HasVideo() {
+			continue
+		}
 		addLocal(s, name, fmt.Sprintf("Wait for %s on the display monitor. Returns the matching frame. Timeout is in seconds.", event), func(ctx context.Context, a display.WaitOptions) (*mcp.CallToolResult, error) {
 			f, err := m.Wait(ctx, event, a)
 			if err != nil {

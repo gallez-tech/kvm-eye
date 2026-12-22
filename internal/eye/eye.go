@@ -72,7 +72,7 @@ func New(cam FrameSource, video ScreenshotSource, opts Options, log *slog.Logger
 // Run detects the screen periodically until ctx ends.
 func (e *Eye) Run(ctx context.Context) {
 	go e.Display.Run(ctx)
-	if e.Cam == nil || !vision.Available {
+	if !e.HasScreen() {
 		return
 	}
 	t := time.NewTicker(e.opts.Interval)
