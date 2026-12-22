@@ -48,6 +48,17 @@ HTTP image uploads default to a 16 GiB limit. Set `-max-upload-bytes` to change 
 
 ## Install
 
+Download a Linux archive and `checksums.txt` from
+[GitHub Releases](https://github.com/gallez-tech/kvm-eye/releases).
+Choose `amd64_vision` for screen detection, perspective correction and comparison.
+It needs the matching Arch Linux OpenCV 5 shared libraries. The static
+`amd64_nocv` and `arm64_nocv` builds omit those features. All builds need
+FFmpeg for VDO.Ninja.
+
+Run `sha256sum --check --ignore-missing checksums.txt` in the download
+directory, then extract the verified archive. To build from source instead,
+run the following commands.
+
 ```sh
 make            # bin/kvm-eye
 make model      # downloads yolo11n.onnx to ~/.local/share/kvm-eye/models
@@ -66,6 +77,17 @@ printf '%s\n' 'jk_...' > ~/.config/kvm-eye/jetkvm.token && chmod 600 ~/.config/k
 ```
 
 For V4L2, the user that runs kvm-eye needs access to the camera (group `video`).
+
+## Release builds
+
+The Release workflow runs both test suites on Blacksmith. Pushes to `main`
+and manual runs produce a `kvm-eye-snapshot` artifact kept for seven days.
+Pushing a version tag such as `v0.2.0` publishes the archives and SHA-256
+checksums to GitHub Releases. Tags such as `v0.2.0-rc.1` create prereleases.
+
+To reproduce a snapshot locally on Linux amd64 with the build dependencies
+above and GoReleaser v2, run `goreleaser release --snapshot --clean`.
+This replaces `dist/` and skips publication.
 
 ## Display monitoring (v0.2)
 

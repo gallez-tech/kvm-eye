@@ -1,0 +1,46 @@
+version: 2
+project_name: kvm-eye
+
+builds:
+  - id: vision
+    main: ./cmd/kvm-eye
+    binary: kvm-eye
+    env: [CGO_ENABLED=1]
+    goos: [linux]
+    goarch: [amd64]
+    flags: [-trimpath]
+    ldflags: ['-s -w -X main.version={{ .Version }}']
+  - id: nocv
+    main: ./cmd/kvm-eye
+    binary: kvm-eye
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ['-s -w -X main.version={{ .Version }}']
+
+archives:
+  - id: vision
+    ids: [vision]
+    formats: [tar.gz]
+    name_template: 'kvm-eye_{{ .Version }}_{{ .Os }}_{{ .Arch }}_vision'
+    files: [LICENSE, README.md, contrib/kvm-eye.service]
+  - id: nocv
+    ids: [nocv]
+    formats: [tar.gz]
+    name_template: 'kvm-eye_{{ .Version }}_{{ .Os }}_{{ .Arch }}_nocv'
+    files: [LICENSE, README.md, contrib/kvm-eye.service]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: '{{ .Version }}-snapshot-{{ .ShortCommit }}'
+
+release:
+  prerelease: auto
+  footer: |
+    The Linux amd64 vision build requires Arch Linux's matching OpenCV 5 shared libraries.
+    The portable nocv builds run without OpenCV and omit screen detection, correction and comparison.
+    VDO.Ninja sources require FFmpeg in either build.
