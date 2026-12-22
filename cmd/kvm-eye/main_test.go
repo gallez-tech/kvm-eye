@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,21 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
 )
+
+func TestModuleVersion(t *testing.T) {
+	if got := moduleVersion(nil); got != "dev" {
+		t.Fatal(got)
+	}
+	for embedded, want := range map[string]string{
+		"": "dev", "(devel)": "dev", "v0.3.1": "0.3.1",
+		"v0.3.1-rc.1": "0.3.1-rc.1", "v0.3.0+dirty": "0.3.0+dirty",
+	} {
+		info := &debug.BuildInfo{Main: debug.Module{Version: embedded}}
+		if got := moduleVersion(info); got != want {
+			t.Errorf("module version %q: got %q, want %q", embedded, got, want)
+		}
+	}
+}
 
 func TestOptionalWebcam(t *testing.T) {
 	for _, cmd := range []string{"serve", "mcp", "snapshot", "doctor", "read"} {

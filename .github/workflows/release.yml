@@ -36,6 +36,9 @@ jobs:
           CGO_ENABLED=0 go test -v ./...
           go test -tags opencv4 ./...
 
+      - name: Check versioned Go installs on arm64
+        run: bash .github/scripts/test-install.sh -tags opencv4
+
       - name: Build native arm64 vision archive
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
@@ -68,8 +71,8 @@ jobs:
     env:
       PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     steps:
-      - name: Install Go, OpenCV 5, FFmpeg and Tesseract
-        run: pacman -Syu --needed --noconfirm git go opencv ffmpeg tesseract tesseract-data-eng
+      - name: Install Go, OpenCV 5, FFmpeg, Tesseract and shells for completion tests
+        run: pacman -Syu --needed --noconfirm git go opencv ffmpeg tesseract tesseract-data-eng zsh fish
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +86,9 @@ jobs:
           go vet ./...
           go test -race ./...
           CGO_ENABLED=0 go test ./...
+
+      - name: Check versioned Go installs on amd64
+        run: bash .github/scripts/test-install.sh
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -2,7 +2,7 @@
 
 See and drive a computer with a [JetKVM](https://jetkvm.com) or independent
 video and input devices. **The webcam is optional and off by default.**
-For a desktop or server, configure the [JetKVM token](#install) and run
+For a desktop or server, configure the [JetKVM token](#configure-jetkvm) and run
 the following commands.
 
 ```sh
@@ -73,8 +73,34 @@ Download a Linux archive and `checksums.txt` from
 | `amd64_nocv`, `arm64_nocv` | Static builds without those three features. OCR and region checks still work. |
 
 Run `sha256sum --check --ignore-missing checksums.txt` in the download
-directory, then extract the verified archive. To build from source instead,
-run the following commands.
+directory, then extract the verified archive.
+
+### Install with Go
+
+With Go 1.27.4 or newer on Linux, choose one of the following commands.
+Each installs the same `kvm-eye` executable name. For a private checkout,
+authenticate Git with GitHub first and include `github.com/gallez-tech`
+in [`GOPRIVATE`](https://go.dev/ref/mod#private-modules).
+
+```sh
+export GOPRIVATE="github.com/gallez-tech,$(go env GOPRIVATE)"
+
+# Portable build for a desktop or server, including OCR and raw video
+CGO_ENABLED=0 go install github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
+
+# Vision build with OpenCV 5 and a C++17 compiler
+go install github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
+
+# Vision build with OpenCV 4.6 and a C++17 compiler
+go install -tags opencv4 github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
+```
+
+Replace `@latest` with `@v0.3.1` to pin this release. Go installs commands in
+`GOBIN`, normally `$(go env GOPATH)/bin` when `GOBIN` is unset. Add that
+directory to your `PATH` and run `kvm-eye version` to check the version and
+vision support. VDO.Ninja and OCR still need their optional runtime tools.
+
+### Build a local checkout
 
 ```sh
 make            # bin/kvm-eye
@@ -85,6 +111,8 @@ sudo make install
 To build against OpenCV 4 on Debian 12 or Ubuntu 24.04, install
 `libopencv-calib3d-dev libopencv-dnn-dev libopencv-imgcodecs-dev` and run
 `go build -tags opencv4 -o bin/kvm-eye ./cmd/kvm-eye`.
+
+### Configure JetKVM
 
 Create a JetKVM token: in the JetKVM web UI, **Settings > Access > Agents and
 API**, turn on access, then **Create API token**. The Control role is enough
@@ -119,7 +147,8 @@ across restarts.
 ## Release builds
 
 The Release workflow tests portable and vision builds on native arm64 and
-amd64 Blacksmith runners. Both exercise real OCR and FFmpeg. The amd64
+amd64 Blacksmith runners. Both exercise real OCR and FFmpeg and verify
+versioned `go install` against the checked-out commit or release tag. The amd64
 vision suite also runs under Go's race detector. The arm64 job builds the
 OpenCV 4 archive natively. GoReleaser builds the other three archives and
 includes all four in the SHA-256 manifest.
@@ -397,6 +426,11 @@ describes the device methods and token roles.
 
 ## Run
 
+Start with `kvm-eye serve` and open the Web UI for interactive use.
+`kvm-eye --help` lists commands. `kvm-eye help snapshot` and
+`kvm-eye snapshot --help` show the same flags and example. Both
+`-jetkvm` and `--jetkvm` work. Put flags before positional arguments.
+
 ```sh
 kvm-eye serve -jetkvm 192.168.1.50                     # http://127.0.0.1:8090
 kvm-eye serve -jetkvm 192.168.1.50 -listen :8090 -auth-file ~/.config/kvm-eye/web.token
@@ -404,6 +438,29 @@ kvm-eye mcp -jetkvm 192.168.1.50                       # MCP on stdio
 kvm-eye snapshot -jetkvm 192.168.1.50 display desktop.jpg
 kvm-eye snapshot -webcam /dev/video0 screen panel.jpg
 ```
+
+### Shell completion
+
+Run the line for your shell in the current session, or add it to your
+shell startup file. In Zsh, load completion after `compinit`.
+
+```sh
+# Bash
+source <(kvm-eye completion bash)
+
+# Zsh
+source <(kvm-eye completion zsh)
+
+# Fish
+kvm-eye completion fish | source
+```
+
+The generated scripts complete commands, flags, snapshot sources and
+file paths locally. You can also save a script and source that file.
+Regenerate saved scripts after upgrading. No shell files are changed by
+`kvm-eye completion`.
+
+### Flags and environment
 
 | Flag | Environment | Default |
 |---|---|---|

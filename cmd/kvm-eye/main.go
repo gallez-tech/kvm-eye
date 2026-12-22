@@ -8,11 +8,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,20 +38,14 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/webcam"
 )
 
-var version = "dev" // set by -ldflags
+var version string // -ldflags "-X main.version=..." takes precedence over Go module metadata.
 
-const usage = `kvm-eye: KVM console and MCP server with an optional panel camera.
-
-Usage:
-  kvm-eye serve    [flags]   web UI, streams, JSON API and MCP (Streamable HTTP at /mcp)
-  kvm-eye mcp      [flags]   MCP server on stdin/stdout
-  kvm-eye snapshot [flags] display|hdmi|webcam|screen|overlay FILE.jpg
-  kvm-eye read     [flags]   read text from the selected display as JSON
-  kvm-eye doctor   [flags]   check configured devices and dependencies as JSON
-  kvm-eye version
-
-Flags (also from the environment):
-`
+func moduleVersion(info *debug.BuildInfo) string {
+	if info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "dev"
+	}
+	return strings.TrimPrefix(info.Main.Version, "v")
+}
 
 type config struct {
 	iceFile, tesseract, language, region, find               string
@@ -73,32 +70,36 @@ func env(key, def string) string {
 
 func flags(name string) (*flag.FlagSet, *config) {
 	c := &config{}
-	fs := flag.NewFlagSet(name, flag.ExitOnError)
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.Usage = func() { commandHelp(fs.Output(), fs) }
+	if name == "completion" || name == "version" || name == "help" {
+		return fs, c
+	}
 	home, _ := os.UserHomeDir()
 	state := env("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	fs.StringVar(&c.calibrationDir, "calibration-dir", env("KVM_EYE_CALIBRATION_DIR", filepath.Join(state, "kvm-eye", "calibration")), "camera calibration directory (empty disables persistence)")
 	fs.DurationVar(&c.history, "history", 0, "retain changed display frames in memory, e.g. 2m (default disabled)")
-	fs.Int64Var(&c.maxUploadBytes, "max-upload-bytes", server.DefaultMaxUploadBytes, "maximum HTTP upload body size in bytes")
-	fs.StringVar(&c.listen, "listen", env("KVM_EYE_LISTEN", "127.0.0.1:8090"), "HTTP address (KVM_EYE_LISTEN)")
-	fs.StringVar(&c.video, "kvm-video", "", "KVM video: V4L2 path, JPEG/MJPEG URL, VDO.Ninja viewer link, or none (KVM_EYE_KVM_VIDEO, default JetKVM)")
-	fs.StringVar(&c.input, "kvm-input", "", "HTTP input base URL, e.g. http://host/api/input (default JetKVM)")
+	fs.Int64Var(&c.maxUploadBytes, "max-upload-bytes", server.DefaultMaxUploadBytes, "maximum HTTP upload size in bytes (default 16 GiB)")
+	fs.StringVar(&c.listen, "listen", env("KVM_EYE_LISTEN", "127.0.0.1:8090"), "HTTP address (KVM_EYE_LISTEN, default 127.0.0.1:8090)")
+	fs.StringVar(&c.video, "kvm-video", "", "V4L2 device, JPEG/MJPEG URL, VDO.Ninja link or none (KVM_EYE_KVM_VIDEO, default JetKVM)")
+	fs.StringVar(&c.input, "kvm-input", "", "HTTP input base URL (KVM_EYE_KVM_INPUT, default JetKVM)")
 	fs.StringVar(&c.ffmpeg, "ffmpeg", env("KVM_EYE_FFMPEG", "ffmpeg"), "FFmpeg executable for VDO.Ninja")
 	fs.StringVar(&c.iceFile, "vdo-ice-file", env("KVM_EYE_VDO_ICE_FILE", ""), "private JSON file replacing VDO.Ninja STUN and TURN defaults")
 	fs.StringVar(&c.tesseract, "tesseract", env("KVM_EYE_TESSERACT", "tesseract"), "local Tesseract executable, or none to disable OCR")
-	fs.StringVar(&c.language, "ocr-lang", env("KVM_EYE_OCR_LANG", "eng"), "installed Tesseract languages, e.g. eng+fra")
+	fs.StringVar(&c.language, "ocr-lang", env("KVM_EYE_OCR_LANG", "eng"), "Tesseract languages, e.g. eng+fra (default eng)")
 	fs.BoolVar(&c.activityImages, "activity-images", false, "retain up to 60 MCP screenshots in the activity log")
 	if name == "read" {
 		fs.StringVar(&c.region, "region", "", "read only x,y,width,height in selected display pixels")
 		fs.StringVar(&c.find, "find", "", "return only matches for this literal text")
 	}
 	if name == "doctor" {
-		fs.DurationVar(&c.timeout, "timeout", 30*time.Second, "maximum wait for initial video frames")
+		fs.DurationVar(&c.timeout, "timeout", 30*time.Second, "maximum wait for initial video frames (default 30s)")
 	}
-	fs.StringVar(&c.vdoInterface, "vdo-interface", env("KVM_EYE_VDO_INTERFACE", ""), "restrict VDO.Ninja WebRTC candidates to a local interface, e.g. eth0, or auto for the default route")
-	fs.StringVar(&c.jetkvm, "jetkvm", "", "JetKVM address, e.g. 192.168.1.50; empty for none (KVM_EYE_JETKVM)")
-	fs.StringVar(&c.tokenFile, "token-file", env("KVM_EYE_TOKEN_FILE", home+"/.config/kvm-eye/jetkvm.token"), "file with the JetKVM API token; JETKVM_TOKEN wins (KVM_EYE_TOKEN_FILE)")
+	fs.StringVar(&c.vdoInterface, "vdo-interface", env("KVM_EYE_VDO_INTERFACE", ""), "VDO.Ninja network interface, e.g. eth0, or auto for the default route")
+	fs.StringVar(&c.jetkvm, "jetkvm", "", "JetKVM address, e.g. 192.168.1.50 (KVM_EYE_JETKVM)")
+	fs.StringVar(&c.tokenFile, "token-file", env("KVM_EYE_TOKEN_FILE", home+"/.config/kvm-eye/jetkvm.token"), "JetKVM token file (KVM_EYE_TOKEN_FILE, overridden by JETKVM_TOKEN)")
 	fs.StringVar(&c.authFile, "auth-file", env("KVM_EYE_AUTH_FILE", ""), "file with a token required by the web UI and /mcp (KVM_EYE_AUTH_FILE)")
-	fs.StringVar(&c.device, "webcam", "", "optional panel camera: V4L2 path, HTTP JPEG/MJPEG URL, vdo:streamID, VDO.Ninja viewer link or none (KVM_EYE_WEBCAM, default off)")
+	fs.StringVar(&c.device, "webcam", "", "optional panel camera, e.g. /dev/video0, HTTP URL, vdo:ID or none (KVM_EYE_WEBCAM, default off)")
 	// PrintDefaults includes registration-time values. Load private viewer
 	// URLs afterwards so neither help nor parse errors print them.
 	c.input = env("KVM_EYE_KVM_INPUT", c.input)
@@ -106,15 +107,11 @@ func flags(name string) (*flag.FlagSet, *config) {
 	c.video = env("KVM_EYE_KVM_VIDEO", c.video)
 	c.device = env("KVM_EYE_WEBCAM", c.device)
 	fs.BoolVar(&c.noWebcam, "no-webcam", false, "disable the panel camera even if configured")
-	fs.StringVar(&c.size, "size", env("KVM_EYE_SIZE", "1920x1080"), "V4L2 capture size (MJPEG)")
-	fs.IntVar(&c.fps, "fps", 30, "capture frame rate")
-	fs.StringVar(&c.model, "model", env("KVM_EYE_MODEL", home+"/.local/share/kvm-eye/models/yolo11n.onnx"), "YOLO ONNX model; empty or missing file for OpenCV only (KVM_EYE_MODEL)")
-	fs.Float64Var(&c.minConf, "min-conf", 0.25, "YOLO minimum confidence")
+	fs.StringVar(&c.size, "size", env("KVM_EYE_SIZE", "1920x1080"), "V4L2 MJPEG size (KVM_EYE_SIZE, default 1920x1080)")
+	fs.IntVar(&c.fps, "fps", 30, "capture frame rate (default 30)")
+	fs.StringVar(&c.model, "model", env("KVM_EYE_MODEL", home+"/.local/share/kvm-eye/models/yolo11n.onnx"), "optional YOLO ONNX model (KVM_EYE_MODEL)")
+	fs.Float64Var(&c.minConf, "min-conf", 0.25, "YOLO minimum confidence (default 0.25)")
 	fs.BoolVar(&c.debug, "debug", false, "debug logs")
-	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), usage)
-		fs.PrintDefaults()
-	}
 	return fs, c
 }
 
@@ -126,42 +123,97 @@ func (c *config) webcamDevice() string {
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	if version == "" {
+		info, _ := debug.ReadBuildInfo()
+		version = moduleVersion(info)
 	}
-	cmd := os.Args[1]
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func cli(args []string, out, errOut io.Writer) int {
+	if len(args) == 0 {
+		rootHelp(errOut)
+		return 2
+	}
+	cmd, args := args[0], args[1:]
 	switch cmd {
-	case "version", "-v", "--version":
-		fmt.Printf("kvm-eye %s (vision: %v)\n", version, vision.Available)
-		return
-	case "serve", "mcp", "snapshot", "doctor", "read":
-	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	case "-v", "-version", "--version":
+		cmd = "version"
+	case "-h", "-help", "--help":
+		cmd = "help"
+	}
+	if cmd == "help" {
+		if len(args) == 0 {
+			rootHelp(out)
+			return 0
+		}
+		if len(args) != 1 {
+			fmt.Fprintln(errOut, "Usage\n  kvm-eye help [command]")
+			return 2
+		}
+		cmd, args = args[0], []string{"--help"}
+		if cmd == "-h" || cmd == "-help" || cmd == "--help" || cmd == "help" {
+			rootHelp(out)
+			return 0
+		}
+	}
+	if !slices.Contains(commandNames, cmd) {
+		fmt.Fprintf(errOut, "Unknown command %q. Run 'kvm-eye help' to list commands.\n", cmd)
+		return 2
 	}
 	fs, c := flags(cmd)
-	_ = fs.Parse(os.Args[2:])
-	if (cmd == "doctor" || cmd == "read") && fs.NArg() != 0 {
-		fs.Usage()
-		os.Exit(2)
+	fs.SetOutput(io.Discard)
+	usageError := func(msg string) int {
+		fmt.Fprintf(errOut, "kvm-eye %s: %s\nRun 'kvm-eye help %s' for usage.\n", cmd, msg, cmd)
+		return 2
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(out)
+			fs.Usage()
+			return 0
+		}
+		return usageError(err.Error())
+	}
+	switch cmd {
+	case "completion":
+		if fs.NArg() != 1 || !slices.Contains(shells, fs.Arg(0)) {
+			return usageError("choose a shell (" + strings.Join(shells, ", ") + ")")
+		}
+		writeCompletion(out, fs.Arg(0))
+		return 0
+	case "snapshot":
+		if !vision.Available && (fs.Arg(0) == "screen" || fs.Arg(0) == "overlay") {
+			return usageError("screen and overlay snapshots require a vision build")
+		}
+		pictures := snapshotSources()
+		if fs.NArg() != 2 || !slices.Contains(pictures, fs.Arg(0)) {
+			return usageError("expected " + strings.Join(pictures, "|") + " FILE.jpg")
+		}
+	default:
+		if fs.NArg() != 0 {
+			return usageError("unexpected positional argument")
+		}
+	}
+	if cmd == "version" {
+		fmt.Fprintf(out, "kvm-eye %s (vision: %v)\n", version, vision.Available)
+		return 0
 	}
 	if c.history < 0 {
-		fmt.Fprintln(os.Stderr, "history must be nonnegative")
-		os.Exit(2)
+		return usageError("history must be nonnegative")
 	}
 	level := slog.LevelInfo
 	if c.debug {
 		level = slog.LevelDebug
 	}
 	// MCP on stdio: logs must not go to stdout.
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	log := slog.New(slog.NewTextHandler(errOut, &slog.HandlerOptions{Level: level}))
 	mcpserver.Version = version
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	os.Exit(run(ctx, cmd, fs.Args(), c, log))
+	return run(ctx, cmd, fs.Args(), c, log)
 }
 
 func run(parent context.Context, cmd string, args []string, c *config, log *slog.Logger) int {
@@ -418,10 +470,6 @@ func displaySnapshot(ctx context.Context, e *eye.Eye) (display.Frame, error) {
 }
 
 func snapshot(ctx context.Context, args []string, e *eye.Eye) int {
-	if len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: kvm-eye snapshot [flags] display|hdmi|webcam|screen|overlay FILE.jpg")
-		return 2
-	}
 	what, file := args[0], args[1]
 	var img []byte
 	var err error
