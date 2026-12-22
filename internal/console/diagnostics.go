@@ -15,17 +15,18 @@ import (
 )
 
 type Diagnostics struct {
-	OK      bool          `json:"ok"`
-	Video   *webcam.Stats `json:"video,omitempty"`
-	Camera  *webcam.Stats `json:"camera,omitempty"`
-	JetKVM  string        `json:"jetkvm"`
-	Input   string        `json:"input"`
-	Pointer bool          `json:"pointer"`
-	Vision  bool          `json:"vision"`
-	FFmpeg  bool          `json:"ffmpeg"`
-	OCR     ocr.Status    `json:"ocr"`
-	History bool          `json:"history"`
-	Hints   []string      `json:"hints,omitempty"`
+	OK          bool          `json:"ok"`
+	Video       *webcam.Stats `json:"video,omitempty"`
+	Camera      *webcam.Stats `json:"camera,omitempty"`
+	JetKVM      string        `json:"jetkvm"`
+	Input       string        `json:"input"`
+	InputStatus string        `json:"inputStatus,omitempty"`
+	Pointer     bool          `json:"pointer"`
+	Vision      bool          `json:"vision"`
+	FFmpeg      bool          `json:"ffmpeg"`
+	OCR         ocr.Status    `json:"ocr"`
+	History     bool          `json:"history"`
+	Hints       []string      `json:"hints,omitempty"`
 }
 
 // Diagnose probes configured picture sources and JetKVM RPC. A controller
@@ -44,9 +45,13 @@ func (c *Console) Diagnose(ctx context.Context) Diagnostics {
 			r.Input = "jetkvm"
 		}
 	}
-	if c.Controls.Jet != nil {
+	jet := c.Controls.Jet
+	if jet == nil {
+		jet, _ = c.Eye.VideoSource().(*jetkvm.Client)
+	}
+	if jet != nil {
 		r.JetKVM = "connected"
-		if _, err := c.Controls.Jet.Call(ctx, "getLocalVersion", nil); err != nil {
+		if _, err := jet.Call(ctx, "getLocalVersion", nil); err != nil {
 			r.JetKVM = "unavailable"
 			r.OK = false
 			r.Hints = append(r.Hints, "Check the JetKVM address, network and API token.")
@@ -72,6 +77,13 @@ func (c *Console) Diagnose(ctx context.Context) Diagnostics {
 				r.Video.Width, r.Video.Height = b.Dx(), b.Dy()
 				r.Video.State = "live"
 			}
+		}
+	}
+	if input, ok := c.Controls.Input.(*kvm.HTTPInput); ok {
+		r.InputStatus = input.Probe(ctx)
+		if r.InputStatus != "reachable" {
+			r.OK = false
+			r.Hints = append(r.Hints, "Check the HTTP controller address, network and bearer token.")
 		}
 	}
 	if r.Camera == nil && r.Video == nil && c.Controls.Input == nil {

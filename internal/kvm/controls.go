@@ -30,7 +30,7 @@ type Controls struct {
 
 func IsPointer(tool string) bool {
 	switch tool {
-	case "click", "move_mouse", "scroll", "drag":
+	case "click", "double_click", "move_mouse", "scroll", "drag":
 		return true
 	}
 	return false
@@ -93,6 +93,34 @@ func NewHTTPInput(base, token string) (*HTTPInput, error) {
 		return nil, errors.New("expected an HTTP(S) input base URL")
 	}
 	return &HTTPInput{strings.TrimRight(base, "/"), strings.TrimSpace(token), &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// Probe checks HTTP reachability without posting input. A controller can
+// legitimately expose POST /<tool> only, so a missing OPTIONS route cannot
+// prove whether a specific command or credential will work.
+func (c *HTTPInput) Probe(ctx context.Context) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodOptions, c.base, nil)
+	if err != nil {
+		return "unavailable"
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "unavailable"
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "unauthorized"
+	case http.StatusMethodNotAllowed, http.StatusNotFound, http.StatusNotImplemented:
+		return "reachable"
+	}
+	if resp.StatusCode/100 == 2 {
+		return "reachable"
+	}
+	return "unavailable"
 }
 
 func (c *HTTPInput) Send(ctx context.Context, tool string, args map[string]any) (string, error) {

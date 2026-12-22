@@ -39,3 +39,23 @@ func TestHTTPInput(t *testing.T) {
 		t.Fatal(calls.Load())
 	}
 }
+func TestProbeInput(t *testing.T) {
+	var status atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "OPTIONS" || r.URL.Path != "/input" || r.Header.Get("Authorization") != "Bearer sample" {
+			t.Errorf("unexpected probe %s %s", r.Method, r.URL)
+		}
+		w.WriteHeader(int(status.Load()))
+	}))
+	defer srv.Close()
+	input, err := NewHTTPInput(srv.URL+"/input", "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for code, want := range map[int]string{200: "reachable", 405: "reachable", 401: "unauthorized", 503: "unavailable"} {
+		status.Store(int32(code))
+		if got := input.Probe(t.Context()); got != want {
+			t.Errorf("status %d: %s", code, got)
+		}
+	}
+}
