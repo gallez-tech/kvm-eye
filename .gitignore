@@ -3,3 +3,5 @@
 /models/
 *.token
 /dist/
+machines.json
+*.json.d/
