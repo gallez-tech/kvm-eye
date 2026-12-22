@@ -36,6 +36,9 @@ jobs:
           CGO_ENABLED=0 go test -v ./...
           go test -tags opencv4 ./...
 
+      - name: Check the release installer and safe upgrades
+        run: bash .github/scripts/test-installer.sh
+
       - name: Check versioned Go installs on arm64
         run: bash .github/scripts/test-install.sh -tags opencv4
 
@@ -86,6 +89,9 @@ jobs:
           go vet ./...
           go test -race ./...
           CGO_ENABLED=0 go test ./...
+
+      - name: Check the release installer and safe upgrades
+        run: bash .github/scripts/test-installer.sh
 
       - name: Check versioned Go installs on amd64
         run: bash .github/scripts/test-install.sh
