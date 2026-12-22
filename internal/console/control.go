@@ -66,6 +66,13 @@ func (c *Control) clear() {
 	c.owner, c.expires = Owner{}, time.Time{}
 }
 
+// Reset stops pending work and reservation timers when a machine goes away.
+func (c *Control) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.clear()
+}
+
 func (c *Control) expire() {
 	if !c.expires.IsZero() && !time.Now().Before(c.expires) {
 		c.clear()
@@ -148,7 +155,7 @@ func (c *Control) Begin(ctx context.Context, o Owner) (context.Context, func(), 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.expire()
-	if c.owner != (Owner{}) && c.owner != o {
+	if (c.owner != (Owner{}) || o.Web != "") && c.owner != o {
 		return nil, nil, ErrReserved
 	}
 	if c.active != nil {

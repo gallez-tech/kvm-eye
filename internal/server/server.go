@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -10,11 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,6 +24,7 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/console"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/kvm"
+	"github.com/gallez-tech/kvm-eye/internal/machines"
 	"github.com/gallez-tech/kvm-eye/internal/media"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
 )
@@ -36,6 +35,8 @@ var uiFS embed.FS
 // Server holds the parts of kvm-eye.
 type Server struct {
 	*console.Console
+	Machine        *machines.Info
+	streams        streamMonitor
 	UploadContext  context.Context
 	MaxUploadBytes int64
 	Media          *media.Manager // nil without JetKVM
@@ -49,14 +50,38 @@ type Server struct {
 
 // Handler returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
+	return s.protect(s.routes())
+}
+
+func (s *Server) protect(h http.Handler) http.Handler {
+	return http.NewCrossOriginProtection().Handler(s.auth(logRequests(s.Log, h)))
+}
+
+func asset(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, uiFS, "ui/"+name)
+	}
+}
+
+func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /base.css", asset("base.css"))
 	if s.Activity == nil {
 		s.Activity = activity.New(300, 0)
 	}
 	s.displayRoutes(mux)
 	s.consoleRoutes(mux)
-	ui, _ := fs.Sub(uiFS, "ui")
-	mux.Handle("GET /", http.FileServerFS(ui))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		doc, _ := uiFS.ReadFile("ui/index.html")
+		if s.Machine != nil {
+			doc = bytes.Replace(doc, []byte(`name="kvm-revision" content=""`), []byte(`name="kvm-revision" content="`+s.Machine.Revision+`"`), 1)
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(doc)
+	})
+	mux.HandleFunc("GET /console.js", asset("console.js"))
 
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /snap/webcam.jpg", s.require(s.Eye.Cam != nil, s.snap(func(r *http.Request) ([]byte, error) {
@@ -69,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /stream/webcam.mjpg", s.require(s.Eye.Cam != nil, s.streamWebcam(false)))
 	mux.HandleFunc("GET /stream/screen.mjpg", s.require(s.Eye.HasScreen(), s.streamWebcam(true)))
 	mux.HandleFunc("GET /stream/hdmi.mjpg", s.streamHDMI)
+	mux.HandleFunc("GET /api/streams", s.streams.stats)
 
 	mux.HandleFunc("GET /api/compare", s.require(s.Eye.HasScreen() && s.Eye.HasVideo(), func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.Eye.Compare(r.Context()))
@@ -132,7 +158,7 @@ func (s *Server) Handler() http.Handler {
 			mux.Handle(m+" /mcp", h)
 		}
 	}
-	return http.NewCrossOriginProtection().Handler(s.auth(logRequests(s.Log, mux)))
+	return mux
 }
 
 func (s *Server) mutation(tool string, h http.HandlerFunc) http.HandlerFunc {
@@ -217,8 +243,8 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		}
 		if fromQuery {
 			http.SetCookie(w, &http.Cookie{Name: "kvm_eye", Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
-			if r.Method == "GET" && r.URL.Path == "/" {
-				http.Redirect(w, r, "/", http.StatusSeeOther)
+			if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/") && !strings.HasPrefix(r.URL.Path, "//") {
+				http.Redirect(w, r, r.URL.EscapedPath(), http.StatusSeeOther)
 				return
 			}
 		}
@@ -237,6 +263,7 @@ func (s *Server) require(available bool, h http.HandlerFunc) http.HandlerFunc {
 }
 
 type statusReply struct {
+	Machine        *machines.Info  `json:"machine,omitempty"`
 	AuthRequired   bool            `json:"authRequired"`
 	VideoKind      string          `json:"videoSource"`
 	CameraKind     string          `json:"cameraSource"`
@@ -258,6 +285,7 @@ type statusReply struct {
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	rep := statusReply{
+		Machine:      s.Machine,
 		AuthRequired: s.AuthToken != "", VideoKind: s.VideoKind, CameraKind: s.CameraKind,
 		DisplaySources: s.Eye.DisplaySources(), Version: s.Version, Vision: vision.Available, KVMURL: s.KVMURL,
 		Capabilities: map[string]bool{
@@ -277,7 +305,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	} else if _, _, err := s.Eye.Cam.Frame(); err != nil {
 		rep.Webcam = err.Error()
 	}
-	if s.Controls.Jet != nil {
+	if s.Controls.Jet != nil && r.URL.Query().Get("devices") != "0" {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		rep.KVM = map[string]any{}
@@ -292,6 +320,10 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				if rep.KVMError == "" {
 					rep.KVMError = err.Error()
+				}
+				var rpc *jetkvm.RPCError
+				if !errors.As(err, &rpc) || ctx.Err() != nil {
+					break
 				}
 				continue
 			}
@@ -312,111 +344,6 @@ func (s *Server) snap(get func(*http.Request) ([]byte, error)) http.HandlerFunc 
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(img)
-	}
-}
-
-type mjpegWriter struct {
-	mw *multipart.Writer
-	fl http.Flusher
-}
-
-func newMJPEG(w http.ResponseWriter) *mjpegWriter {
-	mw := multipart.NewWriter(w)
-	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+mw.Boundary())
-	w.Header().Set("Cache-Control", "no-store")
-	fl, _ := w.(http.Flusher)
-	return &mjpegWriter{mw: mw, fl: fl}
-}
-
-func (m *mjpegWriter) write(img []byte) error {
-	h := textproto.MIMEHeader{}
-	h.Set("Content-Type", "image/jpeg")
-	h.Set("Content-Length", strconv.Itoa(len(img)))
-	pw, err := m.mw.CreatePart(h)
-	if err != nil {
-		return err
-	}
-	if _, err := pw.Write(img); err != nil {
-		return err
-	}
-	if m.fl != nil {
-		m.fl.Flush()
-	}
-	return nil
-}
-
-// streamWebcam streams the webcam (overlay unless ?overlay=0) or the
-// straightened screen. ?fps= limits the rate (default 15, screen 8).
-func (s *Server) streamWebcam(screen bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		fps := 15.0
-		if screen {
-			fps = 8
-		}
-		if v, err := strconv.ParseFloat(r.URL.Query().Get("fps"), 64); err == nil && v > 0 && v <= 30 {
-			fps = v
-		}
-		overlay := r.URL.Query().Get("overlay") != "0"
-		out := newMJPEG(w)
-		var seq uint64
-		minGap := time.Duration(float64(time.Second) / fps)
-		last := time.Time{}
-		for {
-			frame, n, err := s.Eye.Cam.Next(r.Context(), seq)
-			if err != nil {
-				return
-			}
-			seq = n
-			if time.Since(last) < minGap {
-				continue
-			}
-			last = time.Now()
-			img := frame
-			switch {
-			case screen:
-				img, err = s.Eye.StreamFrame(frame, n, true)
-			case overlay:
-				img, err = s.Eye.StreamFrame(frame, n, false)
-			}
-			if err != nil {
-				select {
-				case <-r.Context().Done():
-					return
-				case <-time.After(time.Second):
-				}
-				continue
-			}
-			if out.write(img) != nil {
-				return
-			}
-		}
-	}
-}
-
-// streamHDMI polls the JetKVM screenshot (default 3 fps, ?fps= up to 8).
-func (s *Server) streamHDMI(w http.ResponseWriter, r *http.Request) {
-	if !s.Eye.HasVideo() {
-		httpErr(w, errors.New("no KVM video source"), http.StatusServiceUnavailable)
-		return
-	}
-	fps := 3.0
-	if v, err := strconv.ParseFloat(r.URL.Query().Get("fps"), 64); err == nil && v > 0 && v <= 8 {
-		fps = v
-	}
-	out := newMJPEG(w)
-	t := time.NewTicker(time.Duration(float64(time.Second) / fps))
-	defer t.Stop()
-	for {
-		if img, err := s.Eye.HDMI(r.Context()); err == nil {
-			if out.write(img) != nil {
-				return
-			}
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-t.C:
-		}
 	}
 }
 
@@ -542,6 +469,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	var a struct{ Path, Name string }
 	var body io.Reader
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if s.Machine != nil {
+			httpErr(w, errors.New("select a file in the browser to upload"), http.StatusForbidden)
+			return
+		}
 		if err := json.NewDecoder(r.Body).Decode(&a); err != nil || a.Path == "" {
 			httpErr(w, errors.New("path is required"), http.StatusBadRequest)
 			return

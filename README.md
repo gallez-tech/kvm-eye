@@ -1,30 +1,28 @@
 # kvm-eye
 
-See and drive a computer with a [JetKVM](https://jetkvm.com) or independent
-video and input devices. **The webcam is optional and off by default.**
-For a desktop or server, configure the [JetKVM token](#configure-jetkvm) and run
-the following commands.
+Manage several computers from one Web console or connect an AI agent to a specific machine over MCP. Use a [JetKVM](https://jetkvm.com), combine independent video and input devices, or watch a video feed without sending input. **A webcam is optional and off by default.**
+
+## Quick start
+
+On Linux x86-64 or ARM64, install the latest portable binary and start the dashboard.
 
 ```sh
-kvm-eye doctor -jetkvm 192.168.1.50
-kvm-eye serve -jetkvm 192.168.1.50
+curl -fsSL https://raw.githubusercontent.com/gallez-tech/kvm-eye/main/install.sh | sh
+"$HOME/.local/bin/kvm-eye" serve
 ```
 
-Open `http://127.0.0.1:8090`. The KVM feed supports snapshots, OCR, screen
-waits, history and verified input without a camera. The portable `nocv`
-build is enough for this setup. If you're running the v0.3.0 binaries,
-add `-no-webcam` to both commands to disable the default camera.
+Open [127.0.0.1:8090](http://127.0.0.1:8090/) on the same computer. On first run, give the machine a name, choose video and input, and enter the connection details. Select **Test connections**, then **Add machine**. Open its console or use **Copy MCP** to connect an agent. The [install guide](#install) covers pinned versions, manual verification, OpenCV, Docker and source builds.
 
-Some laptops show the boot menu or installer only on their built-in screen.
-Add `-webcam /dev/video0` or `-webcam vdo:STREAM_ID` to watch that panel.
-The vision build can straighten it and compare it with HDMI.
+For a JetKVM desktop, leave **Panel camera** off and use the [device API token](#configure-jetkvm). If a laptop shows its boot menu only on the built-in panel, add a USB camera or a VDO.Ninja viewer link. The vision build can straighten that picture and compare it with HDMI.
 
-- **Web UI**: HDMI stream, straightened built-in screen, webcam with the
+## Features
+
+- **Web UI** with live machine previews, HDMI streams, a straightened panel view, webcam with the
   detection drawn over it, comparison verdict, keyboard capture, text and key
   combinations, clicks on the HDMI picture, power (ATX) and Wake-on-LAN,
   virtual media (upload, mount as CD or disk, unmount), USB functions, and a
   console for any JetKVM method.
-- **MCP server** for AI agents (Streamable HTTP at `/mcp`, or stdio): its own
+- **MCP server** for AI agents over Streamable HTTP or stdio, with local
   tools plus available tools of the JetKVM MCP server, relayed as `kvm_*`.
 - **Screen detection**: YOLO (Ultralytics YOLO11 / v8 ONNX, COCO classes
   `laptop` and `tv`) through the OpenCV dnn module, then OpenCV contours,
@@ -63,28 +61,77 @@ HTTP image uploads default to a 16 GiB limit. Set `-max-upload-bytes` to change 
 
 ## Install
 
-Download a Linux archive and `checksums.txt` from
-[GitHub Releases](https://github.com/gallez-tech/kvm-eye/releases).
+### Linux installer
 
-| Linux archive suffix | Dependencies for screen detection, correction and comparison |
+The [installer](install.sh) detects amd64 or arm64, reads the release manifest, downloads the selected archive over HTTPS and checks its SHA-256 digest. It runs `kvm-eye version` before replacing the executable. It needs `sh`, `curl`, `tar`, `awk` and the usual Linux core utilities including `sha256sum`. It installs to `~/.local/bin` without sudo and leaves shell startup files, configuration and running processes alone.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gallez-tech/kvm-eye/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+kvm-eye version
+kvm-eye serve
+```
+
+To inspect the script before running it and pin both the script and the binary to this release, use the following commands.
+
+```sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/gallez-tech/kvm-eye/v0.4.0/install.sh
+less install.sh
+sh install.sh --version v0.4.0 --dir "$HOME/.local/bin"
+```
+
+Pass `--vision` for local screen detection, correction and comparison. Install matching shared libraries first. The default portable build handles JetKVM, independent video, VDO.Ninja, raw camera frames, OCR, MCP and the dashboard without OpenCV.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gallez-tech/kvm-eye/main/install.sh | sh -s -- --vision
+```
+
+| Linux archive suffix | Runtime requirements |
 |---|---|
+| `amd64_nocv`, `arm64_nocv` | Static Linux binary. No OpenCV required. |
 | `amd64_vision` | Matching Arch Linux OpenCV 5 shared libraries |
 | `arm64_vision` | Ubuntu 24.04 with OpenCV 4.6 shared libraries |
-| `amd64_nocv`, `arm64_nocv` | Static builds without those three features. OCR and region checks still work. |
 
-Run `sha256sum --check --ignore-missing checksums.txt` in the download
-directory, then extract the verified archive.
+For VDO.Ninja, install `ffmpeg`. For OCR, install Tesseract and the desired language packs. They are optional with either build.
+
+```sh
+# Debian or Ubuntu
+sudo apt install ffmpeg tesseract-ocr tesseract-ocr-eng
+
+# Arch Linux
+sudo pacman -S --needed ffmpeg tesseract tesseract-data-eng
+```
+
+To upgrade, rerun the installer with the same build option and restart kvm-eye. Use `--version` for a specific stable version. To uninstall, stop the process and remove `~/.local/bin/kvm-eye`. Keep the [configuration and credentials](#machine-dashboard) if you plan to reinstall.
+
+### Manual installation
+
+Download a matching archive and `checksums.txt` from the same [GitHub release](https://github.com/gallez-tech/kvm-eye/releases). This example installs the portable x86-64 binary. For 64-bit ARM, replace `amd64` with `arm64`.
+
+```sh
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  base=https://github.com/gallez-tech/kvm-eye/releases/download/v0.4.0
+  archive=kvm-eye_0.4.0_linux_amd64_nocv.tar.gz
+  curl -fsSLO "$base/$archive"
+  curl -fsSLO "$base/checksums.txt"
+  sha256sum --check --ignore-missing checksums.txt
+  tar -xzf "$archive" kvm-eye
+  install -Dm755 kvm-eye "$HOME/.local/bin/kvm-eye"
+)
+"$HOME/.local/bin/kvm-eye" version
+```
+
+The checksum verifies the download against the release manifest. Both files come from GitHub.
 
 ### Install with Go
 
-With Go 1.27.4 or newer on Linux, choose one of the following commands.
-Each installs the same `kvm-eye` executable name. For a private checkout,
-authenticate Git with GitHub first and include `github.com/gallez-tech`
-in [`GOPRIVATE`](https://go.dev/ref/mod#private-modules).
+With Go 1.27.4 or newer on Linux, choose one of the following commands. Each installs the same `kvm-eye` executable name.
 
 ```sh
-export GOPRIVATE="github.com/gallez-tech,$(go env GOPRIVATE)"
-
 # Portable build for a desktop or server, including OCR and raw video
 CGO_ENABLED=0 go install github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
 
@@ -95,7 +142,7 @@ go install github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
 go install -tags opencv4 github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
 ```
 
-Replace `@latest` with `@v0.3.1` to pin this release. Go installs commands in
+Replace `@latest` with `@v0.4.0` to pin this release. Go installs commands in
 `GOBIN`, normally `$(go env GOPATH)/bin` when `GOBIN` is unset. Add that
 directory to your `PATH` and run `kvm-eye version` to check the version and
 vision support. VDO.Ninja and OCR still need their optional runtime tools.
@@ -114,35 +161,89 @@ To build against OpenCV 4 on Debian 12 or Ubuntu 24.04, install
 
 ### Configure JetKVM
 
-Create a JetKVM token: in the JetKVM web UI, **Settings > Access > Agents and
+In the JetKVM web UI, open **Settings > Access > Agents and
 API**, turn on access, then **Create API token**. The Control role is enough
 for screenshots, keyboard, mouse, power and mounting an image by URL. Uploads
 to the JetKVM storage and changes of the USB functions need the Admin role.
-Save the token in a file only you can read:
+Paste the token in the setup wizard. For single-machine commands using
+`-jetkvm`, store the token in a private file.
 
 ```sh
 install -d -m 700 ~/.config/kvm-eye
-printf '%s\n' 'jk_...' > ~/.config/kvm-eye/jetkvm.token && chmod 600 ~/.config/kvm-eye/jetkvm.token
+(umask 077; cat > ~/.config/kvm-eye/jetkvm.token)  # paste the token, then press Ctrl+D
+chmod 600 ~/.config/kvm-eye/jetkvm.token
 ```
 
 For V4L2, the user that runs kvm-eye needs access to the camera (group `video`).
 
 ### Docker
 
-The included image runs as UID 65532 and bundles OpenCV 4, FFmpeg and
-English OCR data. Build it locally and bind the port to loopback. This
-example uses an HTTP video feed. Use a private environment file for source
-credentials and mount token files read-only when adding a controller.
+The included image runs as UID 65532 and bundles OpenCV 4, FFmpeg and English OCR data. The dashboard listens on the container network and needs an authentication token. This example creates a private volume once, prints a first-login URL, and publishes the port only on the host's loopback interface.
 
 ```sh
 docker build -t kvm-eye:local .
+docker run --rm -v kvm-eye-data:/data --entrypoint sh kvm-eye:local -ec '
+  umask 077
+  if [ ! -s /data/web.token ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > /data/web.token; fi
+  printf "http://127.0.0.1:8090/?token=%s\n" "$(cat /data/web.token)"'
 docker run --rm -p 127.0.0.1:8090:8090 -v kvm-eye-data:/data \
-  kvm-eye:local serve -kvm-video http://encoder/snapshot.jpg
+  kvm-eye:local serve -auth-file /data/web.token
 ```
 
-For a local camera, add `--device /dev/video0 --group-add "$(stat -c %g /dev/video0)"`
-before the image name and `-webcam /dev/video0` after `serve`. The volume keeps calibration
-across restarts.
+Keep the printed URL private. The volume persists the token, machine inventory, connection files and calibration. For a local camera, add `--device /dev/video0 --group-add "$(stat -c %g /dev/video0)"` before the image name on the final command.
+
+### systemd
+
+The [example unit](contrib/kvm-eye.service) runs the dashboard on loopback as user `kvm-eye`. Create the service account if needed, put the executable in `/usr/local/bin`, and install the unit from a checkout or extracted archive.
+
+```sh
+id kvm-eye >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/kvm-eye --shell /usr/sbin/nologin kvm-eye
+sudo install -m755 "$HOME/.local/bin/kvm-eye" /usr/local/bin/kvm-eye
+sudo install -m644 contrib/kvm-eye.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kvm-eye
+```
+
+The service keeps machine settings in `/var/lib/kvm-eye`. Add the `video` supplementary group for USB capture if required. To upgrade a system service, replace `/usr/local/bin/kvm-eye` and restart the service.
+
+## Machine dashboard
+
+Run `kvm-eye serve` with no device options. Each saved machine has a stable ID and its own console, MCP sessions, control reservation, display history, activity log and camera calibration. The dashboard fetches small previews while it is visible. Open **All machines** to switch computers. Opening a second tab leaves the first tab bound to its original machine.
+
+| Example | KVM video | Input | Panel camera |
+|---|---|---|---|
+| Desktop | JetKVM | JetKVM | Off |
+| Laptop | JetKVM | JetKVM | VDO.Ninja |
+| Server | USB capture | HTTP controller | Off |
+| Lab | VDO.Ninja | HTTP controller | Off |
+| Monitor | HTTP JPEG or MJPEG | None | Off |
+
+1. Select **Add machine**. Choose a name and a permanent ID such as `desktop`. The ID appears in the console and MCP URLs.
+2. Select video, input, an optional camera and optional in-memory screen history. Use **None** for input to disable the machine's control and JetKVM administration endpoints.
+3. Enter the addresses and credentials. Use the same JetKVM address for its video and input. For VDO.Ninja use a viewer URL or stream ID. For USB use `/dev/videoN` or a stable `/dev/v4l/by-id/` or `/dev/v4l/by-path/` device.
+4. **Test connections** checks selected feeds, JetKVM access and HTTP controller reachability without sending keys, clicks or power commands. An HTTP `OPTIONS` response cannot confirm that a particular input will be accepted. Saving an offline machine is allowed.
+5. Select **Add machine**. Use **Open console**, **Copy MCP** or **Edit** on its preview. Edits take effect immediately and retire that machine's open sessions, reservations and in-memory recordings. Reopen its console and reconnect MCP clients. Other machines keep running.
+
+**Storage.** The default inventory is `$XDG_CONFIG_HOME/kvm-eye/machines.json`, normally `~/.config/kvm-eye/machines.json`. Set `-config /path/to/machines.json` or `KVM_EYE_CONFIG` to change it. Connection details, including private viewer URLs and tokens, live in separate mode-0600 JSON files under `machines.json.d/`. They are plaintext files protected by OS permissions. Back up the inventory and the adjacent directory together and keep both private. Edits leave blank saved fields unchanged. Changing a controller address drops its previous token. Removing a machine deletes its saved connection file. Calibration is stored separately under the machine ID.
+
+**Access.** The dashboard defaults to loopback and requires `-auth-file` when listening on other addresses. Anyone with dashboard access can configure and operate all of its machines. Use a trusted host and HTTPS for network access. Machine scoping keeps sessions separate and prevents accidental input across tabs. For uploads, select a file in the browser. Managed HTTP and MCP endpoints disable uploading arbitrary paths from the kvm-eye host.
+
+**CLI and existing deployments.** Providing device flags or device environment variables retains the single-machine console at `/` and MCP at `/mcp`. No credentials are imported automatically. An explicit `serve -config FILE` opens the dashboard even when device variables are set. Use `-machine ID` to select one saved machine for a command. Its connection settings replace environment addresses and tokens. A standalone command opens its own connections, so use the running console for an exclusive USB camera or to share an active control reservation.
+
+```sh
+kvm-eye serve
+# In a separate shell, for a network device
+kvm-eye doctor -machine desktop
+kvm-eye snapshot -machine desktop display desktop.jpg
+kvm-eye read -machine desktop -find 'Boot Menu'
+kvm-eye mcp -machine desktop
+```
+
+### Video and recovery
+
+VDO.Ninja, MJPEG, JPEG and V4L2 feeds deliver new frames directly to the live view. A viewer can set a frame limit up to 30 FPS. The KVM video default is 15 FPS for these feeds. JetKVM screenshots default to 5 FPS with an 8 FPS limit. Viewers share upstream requests. Static pictures, slow responses and lost signals reduce polling automatically. The live indicators show delivered FPS, time from capture to server write, and JPEG payload bitrate. The time excludes network and browser rendering after the server write.
+
+Capture and tool discovery retry automatically. JetKVM tool changes are announced to connected MCP clients. Reconnect a client that does not listen for tool-list updates. kvm-eye never automatically repeats an unconfirmed input command.
 
 ## Release builds
 
@@ -154,13 +255,13 @@ OpenCV 4 archive natively. GoReleaser builds the other three archives and
 includes all four in the SHA-256 manifest.
 
 Pushes to `main` and manual runs produce a `kvm-eye-snapshot` artifact kept
-for seven days. Pushing a tag like `v0.3.0` publishes a GitHub Release.
-Tags like `v0.3.0-rc.1` create prereleases. For a local three-archive
+for seven days. Pushing a tag like `v0.4.0` publishes a GitHub Release.
+Tags like `v0.4.0-rc.1` create prereleases. For a local three-archive
 snapshot on Linux amd64 with OpenCV 5, run
 `goreleaser release --snapshot --clean`. This replaces `dist/` and skips
 publication. CI supplies the native archive under `bin/native-arm64/`.
 
-## Screen automation (v0.3)
+## Screen automation
 
 ### Check the connections
 
@@ -170,8 +271,8 @@ kvm-eye doctor -jetkvm 192.168.1.50 -webcam /dev/video0 -timeout 15s
 
 `doctor` emits JSON and exits with status 1 if a configured camera, video
 feed or JetKVM probe fails, or if no device is configured. It waits up to
-30 seconds for the first camera frames by default. It reports an external
-input controller as configured without sending a test key. Missing optional
+30 seconds for the first camera frames by default. It probes HTTP controller
+reachability with `OPTIONS` without sending a test key. Missing optional
 OCR data does not fail video checks. Use **Connection diagnostics** or
 `GET /api/diagnostics` to check a running server without opening a second
 camera connection.
@@ -315,7 +416,7 @@ With a panel camera and a vision build, manual corners and automatic
 estimates are saved as private JSON files
 under `$XDG_STATE_HOME/kvm-eye/calibration` (default
 `~/.local/state/kvm-eye/calibration`). The filename hashes the camera
-identifier. No image or viewer URL is stored. Restoration requires matching
+identifier. Saved machines have independent subdirectories. No image or viewer URL is stored. Restoration requires matching
 frame dimensions and a valid convex quadrilateral. Automatic estimates are
 provisional. **Detect now** leaves manual corners in place. Manual pins
 survive restarts until **Automatic** is selected.
@@ -464,6 +565,8 @@ Regenerate saved scripts after upgrading. No shell files are changed by
 
 | Flag | Environment | Default |
 |---|---|---|
+| `-config` | `KVM_EYE_CONFIG` | `$XDG_CONFIG_HOME/kvm-eye/machines.json` |
+| `-machine` | | none. Select one saved profile by ID. |
 | `-jetkvm` | `KVM_EYE_JETKVM` | none |
 | `-token-file` | `KVM_EYE_TOKEN_FILE`, or the token in `JETKVM_TOKEN` | `~/.config/kvm-eye/jetkvm.token` |
 | `-listen` | `KVM_EYE_LISTEN` | `127.0.0.1:8090` |
@@ -501,6 +604,10 @@ a camera enables `webcam_snapshot`. Panel detection, correction and
 comparison also require a vision build.
 
 ```sh
+# Dashboard, one endpoint per machine
+claude mcp add --transport http kvm-eye-desktop http://127.0.0.1:8090/machines/desktop/mcp
+
+# Direct single-machine mode
 claude mcp add --transport http kvm-eye http://127.0.0.1:8090/mcp
 # with -auth-file:
 claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authorization: Bearer <token>"
@@ -532,6 +639,40 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 
 ## HTTP API
 
+In single-machine mode use the paths below directly. In dashboard mode prefix
+them with `/machines/{id}`, for example `/machines/desktop/api/status`.
+Send the current machine's `revision` as `X-KVM-Revision` on all managed
+API writes. A missing or mismatched revision returns HTTP 412. MCP uses
+its own per-machine session IDs. There is no global active machine.
+
+| Dashboard endpoint | Purpose |
+|---|---|
+| `GET /api/machines` | List IDs, names, source types, revisions and reservation state. No connection secrets. |
+| `POST /api/machines/test` | Read-only connection test for a new or edited profile. Include the current revision when editing. |
+| `POST /api/machines` | Create and start a machine. |
+| `PUT /api/machines/{id}`, `DELETE /api/machines/{id}` | Replace or remove a machine. Include the quoted current revision in `If-Match`. |
+| `GET /machines/{id}/thumbnail.jpg` | Live preview, up to 480 × 270. HTTP 204 without a picture. See `X-KVM-State` for status. |
+
+For example, post this JSON to `/api/machines` to add a view-only HTTP feed.
+The source types are `jetkvm`, `http`, `vdo`, `v4l2` and `none` for video,
+`jetkvm`, `http` and `none` for input, and any video type except `jetkvm`
+for the panel camera. Connection fields are `jetkvm`, `jetToken`, `video`,
+`input`, `inputToken` and `camera`. To remove saved tokens explicitly, set
+`clearJetToken` or `clearInputToken` at the top level.
+
+```json
+{
+  "id": "desktop",
+  "name": "Office desktop",
+  "video": "http",
+  "input": "none",
+  "camera": "none",
+  "connections": {"video": "http://encoder/snapshot.jpg"}
+}
+```
+
+### Console endpoints
+
 Use `GET /api/status` to discover `displaySources` and the `webcam`, `screen`
 and `compare` capabilities. Selecting an unavailable source returns HTTP 400
 and keeps the current selection. Disabled camera endpoints return HTTP 501.
@@ -548,16 +689,17 @@ a picture (OCR, display waits and verified input) return HTTP 501 immediately.
 | `POST /api/input/press_and_wait`, `POST /api/input/click_and_wait` | Send once and verify. HTTP 408 on timeout. Check `delivery` before acting again. |
 | `POST /api/display/wait/{change,region,stable,black,hdmi}` | JSON wait options. Returns metadata or HTTP 408 on timeout. |
 | `GET /api/history`, `GET /api/history/{id}` | Metadata with optional `seconds` and `max_frames`, or a JPEG by ID. Supports `?alternate=1`. |
-| `GET /api/status` | Source types, capabilities, optional JetKVM state, webcam and detected screen. |
+| `GET /api/status` | Source types, capabilities, optional JetKVM state, webcam and detected screen. Use `?devices=0` to skip JetKVM RPC calls. |
 | `GET /snap/{hdmi,webcam,screen}.jpg` | Pictures (`webcam.jpg?overlay=0` for the raw frame, `hdmi.jpg?region=x,y,w,h`). |
 | `GET /stream/{hdmi,webcam,screen}.mjpg` | MJPEG streams (`?fps=`). |
+| `GET /api/streams` | Delivery rates, last frame age, capture-to-write time and stream state. Pass the same optional `viewer` ID on a stream and this request to select one tab. |
 | `GET /api/compare` | Comparison report. |
 | `POST /api/detect`, `POST /api/quad`, `DELETE /api/quad` | Detection and manual corners. |
 | `POST /api/rpc` | `{"method": "...", "params": {...}}` relayed to the JetKVM. |
 | `POST /api/input/keypress` | `{"key": <HID usage>, "press": true}`. |
-| `POST /api/input/{type_text,press_key,click,move_mouse,scroll,drag,power,paste_text}` | Relayed to the selected input controller. |
+| `POST /api/input/{type_text,press_key,click,double_click,move_mouse,scroll,drag,power,paste_text}` | Relayed to the selected input controller. |
 | `GET /api/activity`, `GET /api/activity/stream` (SSE), `GET /api/activity/{id}` (picture) | Activity log. |
-| `GET /api/media`, `POST /api/media/{upload,mount,unmount}` | Virtual media. Upload takes the raw body with `?name=`, or `{"path": ...}` for a file on the kvm-eye host. |
+| `GET /api/media`, `POST /api/media/{upload,mount,unmount}` | Virtual media. Upload takes the raw body with `?name=`, or `{"path": ...}` in direct single-machine mode only. |
 
 ## How the screen is found
 

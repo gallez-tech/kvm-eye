@@ -1,5 +1,5 @@
 # /etc/systemd/system/kvm-eye.service
-# Adjust User, the JetKVM address and the listen address, then:
+# Adjust User and the listen address if needed, then:
 #   systemctl daemon-reload && systemctl enable --now kvm-eye
 [Unit]
 Description=kvm-eye (KVM console and MCP)
@@ -9,13 +9,18 @@ Wants=network-online.target
 [Service]
 User=kvm-eye
 StateDirectory=kvm-eye
+StateDirectoryMode=0700
+UMask=0077
+Environment=KVM_EYE_CONFIG=/var/lib/kvm-eye/machines.json
 Environment=KVM_EYE_CALIBRATION_DIR=/var/lib/kvm-eye/calibration
 # Optional panel camera. Local V4L2 sources also need device access.
 # Environment=KVM_EYE_WEBCAM=/dev/video0
 # SupplementaryGroups=video
-Environment=KVM_EYE_JETKVM=192.168.1.50
+# For a fixed, single JetKVM instead of the dashboard, set both variables.
+# Environment=KVM_EYE_JETKVM=192.168.1.50
+# Environment=KVM_EYE_TOKEN_FILE=/var/lib/kvm-eye/jetkvm.token
 Environment=KVM_EYE_LISTEN=127.0.0.1:8090
-# Environment=KVM_EYE_AUTH_FILE=/home/kvm-eye/.config/kvm-eye/web.token
+# Environment=KVM_EYE_AUTH_FILE=/var/lib/kvm-eye/web.token
 ExecStart=/usr/local/bin/kvm-eye serve
 Restart=on-failure
 RestartSec=5

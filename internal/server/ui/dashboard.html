@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machines · kvm-eye</title>
+<link href="base.css" rel="stylesheet">
+<style>
+header { background:var(--panel); border-bottom:1px solid var(--line); }
+.wrap { width:min(1320px, 94%); margin:auto; }
+.row { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+header .row { min-height:50px; }
+header strong { font-size:17px; letter-spacing:-.03em; }
+#build { border-left:1px solid var(--line); padding-left:12px; }
+.push { margin-left:auto; }
+main { padding-block:28px 44px; }
+h1, h2, p { margin:0; }
+h1 { font-size:clamp(23px,3vw,29px); font-weight:650; letter-spacing:-.035em; }
+h2 { font-size:17px; font-weight:620; overflow-wrap:anywhere; }
+p, small { color:var(--muted); line-height:1.55; }
+button, .open { background:var(--panel); padding:7px 13px; font-size:14px; font-weight:550; }
+#grid { margin-top:20px; display:grid; grid-template-columns:repeat(auto-fill,minmax(min(345px,100%),1fr)); gap:18px; }
+article, #wizard { background:var(--panel); border:1px solid var(--line); border-radius:12px; min-width:0; }
+article { overflow:hidden; }
+article:focus-within { border-color:var(--accent); }
+.preview { display:grid; place-items:center; position:relative; background:#0e1116; color:#bbc3d1; aspect-ratio:16/9; text-decoration:none; }
+.preview img { position:absolute; width:100%; height:100%; object-fit:contain; }
+.preview:focus-visible { outline-offset:-3px; }
+.info { padding:14px 16px; }
+.info h2 { flex:1; min-width:8ch; }
+.info small { overflow-wrap:anywhere; }
+.info p { font-size:13px; margin:9px 0; }
+.actions { border-top:1px solid var(--line); padding-top:12px; margin-top:12px; gap:7px; }
+.open { background:#2257d6; color:white; text-decoration:none; border-radius:6px; border:1px solid transparent; }
+.open:hover, button.primary:hover { background:#1945ac; }
+.state { display:flex; align-items:center; gap:6px; font-weight:550; color:var(--muted); font-size:13px; }
+.state::before { content:""; border-radius:50%; width:8px; height:8px; background:currentColor; }
+.live, .good { color:var(--ok); }
+.warn { color:var(--warn); }
+.bad, #remove { color:var(--bad); }
+#notice, #error { overflow-wrap:anywhere; }
+#notice:not(:empty) { padding:10px 0; }
+#empty { padding:36px 0; font-size:15px; }
+#wizard { max-width:750px; margin:0 auto; padding:clamp(18px,4vw,36px); }
+#steps { padding:0; margin:24px 0; display:flex; list-style:none; gap:12px; color:var(--muted); font-size:13px; font-weight:550; }
+#steps li { flex:1; padding-bottom:8px; border-bottom:3px solid var(--line); }
+#steps li[aria-current] { border-color:var(--accent); color:var(--accent); }
+fieldset { margin:0; padding:0; border:0; min-width:0; display:grid; gap:18px; }
+.fields { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+label { display:block; min-width:0; font-weight:550; }
+label small { display:block; margin-top:5px; font-weight:400; }
+input:not([type=checkbox]), select { width:100%; margin-top:5px; padding:9px 10px; font-weight:400; }
+input[readonly] { color:var(--muted); }
+input[type=checkbox] { accent-color:var(--accent); }
+.clear { font-size:13px; margin-top:6px; font-weight:400; }
+#bottom { padding-top:18px; margin-top:24px; border-top:1px solid var(--line); }
+#result, #summary { background:var(--bg); padding:14px; border-radius:8px; white-space:pre-line; line-height:1.7; overflow-wrap:anywhere; }
+#review button { justify-self:start; }
+#error:not(:empty) { margin-top:16px; }
+#search { width:min(200px,100%); margin:0; padding:7px 10px; }
+#endpoint { flex:1; font-family:ui-monospace,monospace; }
+@media(max-width:600px) {
+  .fields { grid-template-columns:minmax(0,1fr); gap:14px; }
+  main { padding-top:16px; }
+  #steps { gap:8px; font-size:12px; }
+  #search { order:3; width:100%; }
+  #bottom { gap:6px; }
+  #build, #scope { font-size:11px; }
+  button, .open { padding:8px 10px; }
+  #remove { order:4; flex-basis:100%; margin-top:10px; }
+  select, input:not([type=checkbox]) { font-size:16px; }
+}
+</style>
+<script src="dashboard.js" defer></script>
+</head>
+<body>
+<header><div class="wrap row">
+  <strong>kvm-eye</strong><span id="build" class="muted"></span>
+  <span id="scope" class="muted push"></span>
+</div></header>
+<main class="wrap">
+<p id="notice" role="status">Loading machines…</p>
+<section id="overview" hidden>
+  <div class="row">
+    <h1>Machines</h1><span id="count" class="muted"></span>
+    <div class="push"></div>
+    <input id="search" aria-label="Filter machines" placeholder="Find a machine" type="text" hidden>
+    <button class="primary" id="add">Add machine</button>
+  </div>
+  <div id="copy" class="row" hidden><label for="endpoint">MCP endpoint</label><input id="endpoint" readonly><button id="dismiss">Close</button></div>
+  <div id="grid"></div>
+  <p id="empty" hidden></p>
+</section>
+<template id="tile">
+  <article>
+    <a class="preview"><img alt="" hidden><span>Checking video…</span></a>
+    <div class="info">
+      <div class="row"><h2></h2><span class="state"></span></div>
+      <small></small>
+      <p class="sources"></p>
+      <div class="row actions"><a class="open">Open console</a><button class="copy push">Copy MCP</button><button class="edit">Edit</button></div>
+    </div>
+  </article>
+</template>
+<form id="wizard" autocomplete="off" hidden>
+  <div class="row"><h1 id="title">Add a machine</h1><button type="button" class="push" id="cancel">Cancel</button></div>
+  <ol id="steps" aria-label="Setup progress"><li>1. Machine</li><li>2. Connections</li><li>3. Review</li></ol>
+  <fieldset id="profile">
+    <div class="fields">
+      <label>Machine name<input id="name" required maxlength="80" placeholder="Office desktop"></label>
+      <label>Machine ID<input id="id" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="office-desktop" spellcheck="false"><small>Used in the console and MCP URLs. Permanent once saved.</small></label>
+    </div>
+    <div class="fields">
+      <label>KVM video<select id="video"><option value="jetkvm">JetKVM</option><option value="v4l2">USB capture (V4L2)</option><option value="http">HTTP JPEG or MJPEG</option><option value="vdo">VDO.Ninja</option><option value="none">None</option></select></label>
+      <label>Input controller<select id="input"><option value="jetkvm">JetKVM</option><option value="http">HTTP controller</option><option value="none">None (view only)</option></select></label>
+      <label>Panel camera<select id="camera"><option value="none">Off</option><option value="v4l2">USB webcam (V4L2)</option><option value="http">HTTP JPEG or MJPEG</option><option value="vdo">VDO.Ninja</option></select><small>Optional. Use it to see a laptop’s built-in screen.</small></label>
+      <label>Screen history<select id="history"><option value="">Use server default</option><option value="0s">Off</option><option value="2m">2 minutes</option><option value="10m">10 minutes</option><option value="30m">30 minutes</option></select><small>Changed frames stay in memory while this machine runs.</small></label>
+    </div>
+    <p id="pointerHint" class="warn" hidden>JetKVM pointer input needs its own video for matching coordinates. Keyboard control still works.</p>
+  </fieldset>
+  <fieldset id="connections" hidden>
+    <p id="editHint" hidden>Leave a saved field blank to keep it. Changing a controller address clears its saved token unless you enter a new one.</p>
+    <div class="fields" id="jetFields">
+      <label>JetKVM address<input id="jetkvm" spellcheck="false" placeholder="192.168.1.50"></label>
+      <div><label>JetKVM API token<input id="jetToken" type="password" autocomplete="new-password" placeholder="jk_…"><small>JetKVM settings → Access → Agents and API</small></label>
+      <label class="clear"><input type="checkbox" id="clearJetToken"> Remove saved token</label></div>
+    </div>
+    <label id="videoField"><span></span><input id="videoAddress" spellcheck="false" autocomplete="off"><small></small></label>
+    <div class="fields" id="inputFields">
+      <label>HTTP input base URL<input id="inputAddress" type="url" placeholder="https://controller/api/input" spellcheck="false"></label>
+      <div><label>Input bearer token<input id="inputToken" type="password" autocomplete="new-password" placeholder="Optional"></label>
+      <label class="clear"><input type="checkbox" id="clearInputToken"> Remove saved token</label></div>
+    </div>
+    <label id="cameraField"><span></span><input id="cameraAddress" spellcheck="false" autocomplete="off"><small></small></label>
+    <p>Connection details are stored in private files on this server. The dashboard never displays saved links or tokens.</p>
+  </fieldset>
+  <fieldset id="review" hidden>
+    <h2 id="reviewName"></h2>
+    <div id="summary"></div>
+    <p>Test video and JetKVM access without sending input. You can also save an offline machine and let it reconnect.</p>
+    <button type="button" id="test">Test connections</button>
+    <div id="result" role="status" hidden></div>
+    <p id="restart" class="warn" hidden>Saving disconnects this machine’s viewers and agents and clears its in-memory history. Other machines keep running.</p>
+  </fieldset>
+  <div id="error" class="bad" role="alert"></div>
+  <div id="bottom" class="row">
+    <button id="remove" type="button" hidden>Remove machine</button>
+    <div class="push"></div>
+    <button id="back" type="button">Back</button>
+    <button class="primary" id="next" type="submit">Continue</button>
+  </div>
+</form>
+<noscript>Enable JavaScript to configure and open machines.</noscript>
+</main>
+</body>
+</html>

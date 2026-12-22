@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 65532 -g 65532 /data
 COPY --from=build /kvm-eye /usr/local/bin/kvm-eye
-ENV HOME=/data KVM_EYE_CALIBRATION_DIR=/data/calibration KVM_EYE_LISTEN=0.0.0.0:8090
+ENV HOME=/data KVM_EYE_CONFIG=/data/machines.json KVM_EYE_CALIBRATION_DIR=/data/calibration KVM_EYE_LISTEN=0.0.0.0:8090
 USER 65532:65532
 EXPOSE 8090
 ENTRYPOINT ["/usr/local/bin/kvm-eye"]

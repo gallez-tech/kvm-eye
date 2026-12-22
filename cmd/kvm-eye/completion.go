@@ -35,7 +35,7 @@ func positionalChoices(cmd string) []string {
 
 func fileOption(name string) bool {
 	switch name {
-	case "auth-file", "token-file", "vdo-ice-file", "calibration-dir", "model", "ffmpeg", "tesseract", "webcam", "kvm-video":
+	case "config", "auth-file", "token-file", "vdo-ice-file", "calibration-dir", "model", "ffmpeg", "tesseract", "webcam", "kvm-video":
 		return true
 	}
 	return false

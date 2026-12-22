@@ -10,15 +10,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -29,7 +28,7 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/display"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
-	"github.com/gallez-tech/kvm-eye/internal/kvm"
+	"github.com/gallez-tech/kvm-eye/internal/machines"
 	"github.com/gallez-tech/kvm-eye/internal/mcpserver"
 	"github.com/gallez-tech/kvm-eye/internal/media"
 	"github.com/gallez-tech/kvm-eye/internal/ocr"
@@ -48,6 +47,8 @@ func moduleVersion(info *debug.BuildInfo) string {
 }
 
 type config struct {
+	configPath, machine, jetToken, inputToken                string
+	noInput, useDashboard                                    bool
 	iceFile, tesseract, language, region, find               string
 	activityImages                                           bool
 	timeout                                                  time.Duration
@@ -76,6 +77,13 @@ func flags(name string) (*flag.FlagSet, *config) {
 		return fs, c
 	}
 	home, _ := os.UserHomeDir()
+	configDir, _ := os.UserConfigDir()
+	defaultPath := ""
+	if configDir != "" {
+		defaultPath = filepath.Join(configDir, "kvm-eye", "machines.json")
+	}
+	fs.StringVar(&c.configPath, "config", env("KVM_EYE_CONFIG", defaultPath), "machine inventory file (KVM_EYE_CONFIG, default $XDG_CONFIG_HOME/kvm-eye/machines.json)")
+	fs.StringVar(&c.machine, "machine", "", "use one saved machine by ID instead of device flags or environment settings")
 	state := env("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	fs.StringVar(&c.calibrationDir, "calibration-dir", env("KVM_EYE_CALIBRATION_DIR", filepath.Join(state, "kvm-eye", "calibration")), "camera calibration directory (empty disables persistence)")
 	fs.DurationVar(&c.history, "history", 0, "retain changed display frames in memory, e.g. 2m (default disabled)")
@@ -102,6 +110,8 @@ func flags(name string) (*flag.FlagSet, *config) {
 	fs.StringVar(&c.device, "webcam", "", "optional panel camera, e.g. /dev/video0, HTTP URL, vdo:ID or none (KVM_EYE_WEBCAM, default off)")
 	// PrintDefaults includes registration-time values. Load private viewer
 	// URLs afterwards so neither help nor parse errors print them.
+	c.jetToken = os.Getenv("JETKVM_TOKEN")
+	c.inputToken = os.Getenv("KVM_EYE_INPUT_TOKEN")
 	c.input = env("KVM_EYE_KVM_INPUT", c.input)
 	c.jetkvm = env("KVM_EYE_JETKVM", c.jetkvm)
 	c.video = env("KVM_EYE_KVM_VIDEO", c.video)
@@ -199,6 +209,18 @@ func cli(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(out, "kvm-eye %s (vision: %v)\n", version, vision.Available)
 		return 0
 	}
+	explicitDevice := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "jetkvm", "kvm-video", "kvm-input", "webcam", "token-file":
+			explicitDevice = true
+		case "config":
+			c.useDashboard = true
+		}
+	})
+	if explicitDevice && (c.machine != "" || cmd == "serve" && c.useDashboard) {
+		return usageError("choose a saved configuration or direct device flags")
+	}
 	if c.history < 0 {
 		return usageError("history must be nonnegative")
 	}
@@ -218,13 +240,12 @@ func cli(args []string, out, errOut io.Writer) int {
 
 func run(parent context.Context, cmd string, args []string, c *config, log *slog.Logger) int {
 	ctx, stop := context.WithCancel(parent)
-	var receivers sync.WaitGroup
-	defer func() { stop(); receivers.Wait() }()
-	configError := func(part string, err error) int {
-		log.Error(part, "err", err)
+	defer stop()
+	failed := func(err error) int {
+		log.Error("configuration", "err", err)
 		if cmd == "doctor" {
-			hint := part + " configuration failed. " + err.Error()
-			if part == "JetKVM" {
+			hint := err.Error()
+			if strings.HasPrefix(hint, "JetKVM:") {
 				hint = "Check the configured JetKVM API token file."
 			}
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": false, "hints": []string{hint}})
@@ -235,167 +256,145 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 	if cmd == "serve" && c.authFile != "" {
 		b, err := os.ReadFile(c.authFile)
 		if err != nil {
-			log.Error("auth file", "err", err)
-			return 1
+			return failed(fmt.Errorf("auth file: %w", err))
 		}
 		auth = strings.TrimSpace(string(b))
 		if auth == "" {
-			log.Error("auth file contains no token")
-			return 1
+			return failed(errors.New("auth file contains no token"))
 		}
 	}
-	jet, err := c.kvmClient()
-	if err != nil {
-		return configError("JetKVM", err)
-	}
-	controls := kvm.Controls{Jet: jet}
-	var video eye.ScreenshotSource
-	var cam eye.FrameSource
-	var videoKind, camKind string
-	if jet != nil {
-		video = jet
-		videoKind = "jetkvm"
-		controls.Input = kvm.JetInput{Client: jet}
-		controls.Pointer = c.video == ""
-	}
-	if c.input != "" {
-		input, err := kvm.NewHTTPInput(c.input, os.Getenv("KVM_EYE_INPUT_TOKEN"))
+	store := machines.Store(c.configPath)
+	if c.machine != "" {
+		profiles, err := store.Load()
 		if err != nil {
-			return configError("KVM input", err)
+			return failed(err)
 		}
-		controls.Input = input
-		controls.Pointer = true
+		p, ok := profiles[c.machine]
+		if !ok {
+			return failed(fmt.Errorf("machine %q not found in %s", c.machine, store))
+		}
+		c = c.forMachine(p)
 	}
-	w, h := 1920, 1080
-	if parts := strings.SplitN(c.size, "x", 2); len(parts) == 2 {
-		w, _ = strconv.Atoi(parts[0])
-		h, _ = strconv.Atoi(parts[1])
+	var engine *ocr.Engine
+	var picture string
+	if cmd == "snapshot" {
+		picture = args[0]
+	} else {
+		engine = ocr.New(ctx, c.tesseract, c.language)
 	}
-	feeds := map[string]*webcam.Camera{}
-	start := func(device string) (*webcam.Camera, error) {
-		if f := feeds[device]; f != nil {
-			return f, nil
+	if cmd == "serve" && c.dashboard() {
+		if store == "" {
+			return failed(errors.New("set -config or KVM_EYE_CONFIG to a writable file path"))
 		}
-		f := webcam.New(webcam.Config{Device: device, Width: w, Height: h, FPS: c.fps, FFmpeg: c.ffmpeg, VDOInterface: c.vdoInterface, ICEFile: c.iceFile}, log)
-		if err := f.Validate(); err != nil {
-			return nil, err
+		if auth == "" && !server.LocalAddress(c.listen) {
+			return failed(errors.New("the dashboard requires -auth-file when listening beyond localhost"))
 		}
-		feeds[device] = f
-		if f.Kind() == "vdo" {
-			receivers.Go(func() { f.Run(ctx) })
-		} else {
-			go f.Run(ctx)
-		}
-		return f, nil
-	}
-	displayOnly := cmd == "snapshot" && len(args) > 0 && args[0] == "display"
-	hdmiOnly := cmd == "snapshot" && len(args) > 0 && args[0] == "hdmi"
-	opts := eye.Options{MinConf: c.minConf, History: c.history}
-	if device := c.webcamDevice(); !hdmiOnly && device != "" {
-		f, err := start(device)
-		if err != nil {
-			return configError("webcam", err)
-		}
-		cam, camKind = f, f.Kind()
-		if vision.Available {
-			opts.Calibration = eye.CalibrationPath(c.calibrationDir, device)
-			opts.Model = c.model
-		}
-	}
-	if c.video == "none" {
-		video = nil
-		videoKind = ""
-	} else if c.video != "" && (cmd != "snapshot" || hdmiOnly || displayOnly) {
-		f, err := start(c.video)
-		if err != nil {
-			return configError("KVM video", err)
-		}
-		video, videoKind = f, f.Kind()
-		if hdmiOnly {
-			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
-			_, _, err = f.Next(wait, 0)
-			cancel()
+		build := func(p machines.Profile, reuse *console.Console) (*server.Server, error) {
+			machineLog := log.With("machine", p.ID)
+			con, err := c.profileDevices(p, engine, reuse, machineLog)
 			if err != nil {
-				log.Error("waiting for KVM video", "err", err)
-				return 1
+				return nil, err
+			}
+			srv := c.server(con, auth, machineLog)
+			srv.Machine = &p.Info
+			srv.KVMURL = ""
+			return srv, nil
+		}
+		d, err := server.NewDashboard(ctx, store, build, auth, version, log)
+		if err != nil {
+			return failed(err)
+		}
+		defer d.Close()
+		return c.listenHTTP(ctx, d.Handler(), log.With("dashboard", true, "auth", auth != ""))
+	}
+
+	con, err := c.devices(picture, engine, nil, log)
+	if err != nil {
+		return failed(err)
+	}
+	if cmd == "serve" {
+		srv := c.server(con, auth, log)
+		rt := srv.Start(ctx)
+		defer rt.Close()
+		if auth == "" && !server.LocalAddress(c.listen) {
+			log.Warn("listening beyond localhost without -auth-file: anyone on the network can drive the computer")
+		}
+		return c.listenHTTP(ctx, rt.Handler(), log.With("video", con.VideoKind, "webcam", con.CameraKind, "auth", auth != ""))
+	}
+
+	wait := con.StartFeeds(ctx, nil)
+	defer func() { stop(); wait() }()
+	switch cmd {
+	case "snapshot":
+		if picture == "hdmi" {
+			if feed, ok := con.Eye.VideoSource().(eye.FrameSource); ok {
+				initial, cancel := context.WithTimeout(ctx, 30*time.Second)
+				_, _, err := feed.Next(initial, 0)
+				cancel()
+				if err != nil {
+					return failed(err)
+				}
 			}
 		}
-	}
-	if opts.Model != "" {
-		if _, err := os.Stat(opts.Model); err != nil {
-			log.Warn("YOLO model not found, OpenCV detector only", "model", opts.Model)
-			opts.Model = ""
-		}
-	}
-	e := eye.New(cam, video, opts, log)
-	if cmd == "snapshot" {
-		return snapshot(ctx, args, e)
-	}
-	con := &console.Console{Eye: e, Controls: controls, VideoKind: videoKind, CameraKind: camKind, FFmpeg: c.ffmpeg, OCR: ocr.New(ctx, c.tesseract, c.language)}
-	if cmd == "doctor" {
-		wait, cancel := context.WithTimeout(ctx, c.timeout)
-		defer cancel()
-		for _, feed := range feeds {
-			feed.WaitReady(wait)
-		}
+		return snapshot(ctx, args, con.Eye)
+	case "doctor":
+		initial, cancel := context.WithTimeout(ctx, c.timeout)
+		con.WaitReady(initial)
+		cancel()
 		report := con.Diagnose(ctx)
 		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil || !report.OK {
 			return 1
 		}
-		return 0
-	}
-	if cmd == "read" {
+	case "read":
 		return readText(ctx, con, c, log)
-	}
-	images := 0
-	if c.activityImages {
-		images = 60
-	}
-	act := activity.New(300, images)
-	var mm *media.Manager
-	if jet != nil {
-		mm = &media.Manager{KVM: jet}
-	}
-
-	switch cmd {
 	case "mcp":
-		go e.Run(ctx)
-		s := mcpserver.New(ctx, con, mm, act, log)
+		go con.Eye.Run(ctx)
+		srv := c.server(con, "", log)
+		s := mcpserver.New(ctx, con, srv.Media, srv.Activity, log)
 		if err := s.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("mcp", "err", err)
 			return 1
 		}
-	case "serve":
-		go e.Run(ctx)
-		srv := &server.Server{
-			Console: con, UploadContext: ctx, MaxUploadBytes: c.maxUploadBytes,
-			Media: mm, Activity: act, MCP: mcpserver.New(ctx, con, mm, act, log),
-			AuthToken: auth, Log: log, Version: version,
+	}
+	return 0
+}
+
+func (c *config) dashboard() bool {
+	return c.machine == "" && (c.useDashboard || c.jetkvm == "" && c.input == "" && c.video == "" && c.webcamDevice() == "")
+}
+
+func (c *config) server(con *console.Console, auth string, log *slog.Logger) *server.Server {
+	images := 0
+	if c.activityImages {
+		images = 60
+	}
+	s := &server.Server{Console: con, MaxUploadBytes: c.maxUploadBytes, Activity: activity.New(300, images), AuthToken: auth, Log: log, Version: version}
+	if jet := con.Controls.Jet; jet != nil {
+		s.Media = &media.Manager{KVM: jet}
+		s.KVMURL = jet.BaseURL
+	}
+	return s
+}
+
+func (c *config) listenHTTP(ctx context.Context, h http.Handler, log *slog.Logger) int {
+	hs := &http.Server{Addr: c.listen, Handler: h, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	done := make(chan struct{})
+	detach := context.AfterFunc(ctx, func() {
+		defer close(done)
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if hs.Shutdown(sctx) != nil {
+			_ = hs.Close()
 		}
-		if jet != nil {
-			srv.KVMURL = jet.BaseURL
-		}
-		hs := &http.Server{Addr: c.listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-		go func() {
-			<-ctx.Done()
-			sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = hs.Shutdown(sctx)
-		}()
-		if cam != nil {
-			log = log.With("webcam", camKind, "yolo", opts.Model != "")
-		}
-		log.Info("kvm-eye listening", "addr", c.listen, "jetkvm", jet != nil, "video", videoKind, "auth", auth != "")
-		if !e.HasDisplay() && controls.Input == nil {
-			log.Warn("no devices configured (use -jetkvm, -kvm-video, -kvm-input or -webcam)")
-		}
-		if auth == "" && !strings.HasPrefix(c.listen, "127.") && !strings.HasPrefix(c.listen, "localhost") {
-			log.Warn("listening beyond localhost without -auth-file: anyone on the network can drive the computer")
-		}
-		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("http", "err", err)
-			return 1
-		}
+	})
+	log.Info("kvm-eye listening", "addr", c.listen)
+	err := hs.ListenAndServe()
+	if !detach() {
+		<-done
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Error("http", "err", err)
+		return 1
 	}
 	return 0
 }
@@ -404,7 +403,7 @@ func (c *config) kvmClient() (*jetkvm.Client, error) {
 	if c.jetkvm == "" {
 		return nil, nil
 	}
-	tok := os.Getenv("JETKVM_TOKEN")
+	tok := c.jetToken
 	if tok == "" && c.tokenFile != "" {
 		b, err := os.ReadFile(c.tokenFile)
 		if err != nil {

@@ -24,7 +24,7 @@ type command struct {
 }
 
 var commands = []command{
-	{"serve", "[flags]", "Start the Web UI, HTTP API and MCP at /mcp.", "serve -jetkvm 192.168.1.50"},
+	{"serve", "[flags]", "Open the machine dashboard or serve a single Web console and MCP.", "serve -jetkvm 192.168.1.50"},
 	{"mcp", "[flags]", "Run an MCP server over stdin and stdout.", "mcp -jetkvm 192.168.1.50"},
 	{"doctor", "[flags]", "Check configured devices and dependencies and print JSON.", "doctor -jetkvm 192.168.1.50 -timeout 15s"},
 	{"snapshot", "[flags] " + strings.Join(snapshotSources(), "|") + " FILE.jpg", "Save a JPEG from the selected display or a specific source.", "snapshot -jetkvm 192.168.1.50 display desktop.jpg"},
@@ -50,8 +50,10 @@ func rootHelp(w io.Writer) {
 	}
 	fmt.Fprintln(w, `
 Quick start
-  kvm-eye doctor -jetkvm 192.168.1.50
-  kvm-eye serve -jetkvm 192.168.1.50
+  kvm-eye serve
+  kvm-eye doctor -machine desktop
+
+For a single device, run kvm-eye serve -jetkvm 192.168.1.50.
 
 Open http://127.0.0.1:8090 for the Web UI. The webcam is off by default.
 Run 'kvm-eye help <command>' for flags and examples. Both -flag and --flag work.`)
@@ -103,7 +105,7 @@ func commandHelp(w io.Writer, fs *flag.FlagSet) {
 	}
 	switch fs.Name() {
 	case "serve":
-		fmt.Fprintln(w, "\nOpen http://127.0.0.1:8090 by default. Use -auth-file for network access.")
+		fmt.Fprintln(w, "\nRun kvm-eye serve and open http://127.0.0.1:8090 to add machines.\nDashboard MCP endpoints use /machines/ID/mcp. A single device uses /mcp.\nUse -auth-file for network access.")
 	case "snapshot":
 		fmt.Fprintln(w, "\nPlace flags before the source and file. Use display for automatic selection.")
 		fmt.Fprintln(w, "Use -webcam to configure a panel camera.")

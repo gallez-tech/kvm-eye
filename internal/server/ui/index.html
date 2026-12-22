@@ -3,26 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="kvm-revision" content="">
 <title>kvm-eye</title>
+<link href="base.css" rel="stylesheet">
 <style>
-[hidden] { display: none !important; }
-:root {
-  --bg: #f6f7f9; --panel: #ffffff; --ink: #16181d; --muted: #5d6470; --line: #dfe3e8;
-  --accent: #2257d6; --ok: #18794e; --warn: #a35200; --bad: #c4302b; --chip: #eef1f5;
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #111317; --panel: #1a1d23; --ink: #e8eaee; --muted: #9aa2ae; --line: #2c313a;
-          --accent: #6b9bff; --ok: #4cc38a; --warn: #f0a04b; --bad: #ff6b63; --chip: #242830; }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+#machineName, #machineID { overflow-wrap: anywhere; }
+#machineID:empty { display:none; }
+#retired { padding: 18px; color:var(--warn); font-weight:600; }
 header h1 { font-size: 16px; margin: 0; font-weight: 650; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { background: var(--chip); border-radius: 999px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .chip b { font-weight: 600; }
-.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
 main { padding: 12px 16px 40px; display: grid; gap: 12px; }
 .views { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
@@ -37,22 +29,15 @@ main { padding: 12px 16px 40px; display: grid; gap: 12px; }
 #compare .score { font-variant-numeric: tabular-nums; font-weight: 650; }
 .controls { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
 .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
-button, input, select, textarea { font: inherit; color: inherit; }
-button { background: var(--chip); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
-button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 button.on { background: var(--accent); color: #fff; }
-input[type=text], input[type=number], input:not([type]), select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0; }
 textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
 pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; max-height: 260px; font-size: 12px; margin: 6px 0 0; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 td { padding: 4px 4px; border-top: 1px solid var(--line); vertical-align: middle; }
 td.n { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
-.muted { color: var(--muted); font-size: 12px; }
 progress { width: 100%; }
 #toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; max-width: 90vw; z-index: 10; }
 #toast.show { opacity: .95; }
-code { font-family: ui-monospace, monospace; font-size: 12px; }
 #activity { display: grid; gap: 8px; }
 #actList { max-height: 320px; overflow: auto; display: grid; gap: 4px; }
 .act { display: grid; grid-template-columns: auto auto 1fr auto; gap: 8px; align-items: start; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--line); font-size: 12.5px; }
@@ -72,7 +57,6 @@ details summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
 #historyStrip { display: flex; overflow-x: auto; gap: 8px; padding: 8px 0; }
 #historyStrip button { font-size: 12px; text-align: left; }
 #historyStrip img { display: block; width: 168px; height: 96px; object-fit: contain; background: black; margin-bottom: 4px; }
-button:disabled { opacity: .5; cursor: default; }
 #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; place-items: center; z-index: 20; cursor: zoom-out; }
 #lightbox.on { display: grid; }
 #lightbox img { max-width: 95vw; max-height: 90vh; border-radius: 6px; }
@@ -99,11 +83,13 @@ button:disabled { opacity: .5; cursor: default; }
 </head>
 <body>
 <header>
-  <h1>kvm-eye</h1>
+  <a href="/" id="allMachines" hidden>All machines</a>
+  <h1 id="machineName">kvm-eye</h1><code id="machineID" class="muted"></code>
   <div class="chips" id="chips"><span class="chip">loading…</span></div>
   <div style="flex:1"></div>
   <a id="kvmlink" class="muted" target="_blank" rel="noopener">JetKVM web UI</a>
 </header>
+<div id="retired" role="alert" hidden>This machine changed or was removed. Input is disabled. <a href="/">Return to machines</a></div>
 <main>
   <div class="panel">
     <div class="row" id="displayControls" hidden>
@@ -205,14 +191,17 @@ button:disabled { opacity: .5; cursor: default; }
         <img id="hdmiImg" alt="HDMI">
         <div class="msg" id="hdmiMsg"></div>
       </div>
+      <div class="row"><small class="muted" id="hdmiStats"></small><label class="muted" style="margin-left:auto">Limit <select id="frameRate"></select></label></div>
     </div>
     <div class="panel">
       <h2>Built-in screen (webcam, straightened) <small id="screenInfo"></small></h2>
       <div class="view"><img id="screenImg" alt="Screen"><div class="msg" id="screenMsg"></div></div>
+      <small class="muted" id="screenStats"></small>
     </div>
     <div class="panel">
       <h2>Webcam <small id="camInfo"></small></h2>
       <div class="view" id="camView"><img id="camImg" alt="Webcam"><svg id="camSvg"></svg><div class="msg" id="camMsg"></div></div>
+      <small class="muted" id="camStats"></small>
       <div class="row">
         <button id="detectBtn">Detect now</button>
         <button id="cornersBtn">Set corners by hand</button>
@@ -318,29 +307,120 @@ button:disabled { opacity: .5; cursor: default; }
 <script>
 const $ = (id) => document.getElementById(id);
 const toast = (t, bad) => { const e = $("toast"); e.textContent = t; e.style.background = bad ? "var(--bad)" : ""; e.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("show"), 3500); };
-let controlToken = "";
+const revision = document.querySelector('meta[name="kvm-revision"]').content;
+let controlToken = "", retired = false;
+function mediaURL(path) {
+  const url = new URL(path, location.href);
+  if (revision) url.searchParams.set("revision",revision);
+  return url.href;
+}
+function retire() {
+  retired = true;
+  controlToken = "";
+  heldKeys.clear();
+  setCapture(false);
+  $("retired").hidden = false;
+  document.querySelector("main").inert = true;
+}
+$("allMachines").hidden = !revision;
 async function api(path, opts = {}) {
+  if (retired) throw new Error("Machine changed");
   const o = { ...opts };
   if (o.json !== undefined) { o.method = o.method || "POST"; o.headers = { "Content-Type": "application/json" }; o.body = JSON.stringify(o.json); delete o.json; }
   if (controlToken) o.headers = { ...o.headers, "X-KVM-Control": controlToken };
+  if (revision) o.headers = { ...o.headers, "X-KVM-Revision":revision };
   const r = await fetch(path, o);
+  if (revision && (r.status === 412 || (path.startsWith("api/status") && r.status === 404))) retire();
   const ct = r.headers.get("Content-Type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
   if (!r.ok) throw new Error((body && body.error && (body.error.message || body.error)) || (body && body.content && body.content.map(c => c.text).join(" ")) || r.statusText);
   return body;
 }
-const rpc = (method, params) => api("/api/rpc", { json: { method, params } }).then(r => r.result);
+const rpc = (method, params) => api("api/rpc", { json: { method, params } }).then(r => r.result);
 
-// Streams: MJPEG img tags, restarted when they break.
-function stream(img, url, msg) {
-  const start = () => { img.src = url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(); };
-  img.onerror = () => { msg.textContent = "No picture (retrying)…"; setTimeout(start, 3000); };
+// Track this tab's stream deliveries. MJPEG image errors alone cannot
+// distinguish a server restart from a frozen frame or a missing signal.
+const viewer = crypto.getRandomValues(new Uint32Array(3)).join("-");
+const streams = [];
+function stream(kind, id, fps) {
+  const img = $(id+"Img"), msg = $(id+"Msg"), metrics = $(id+"Stats");
+  const url = new URL(mediaURL("stream/"+kind+".mjpg"));
+  url.searchParams.set("viewer",viewer);
+  const rate = kind === "hdmi" ? $("frameRate") : null;
+  let last, retry;
+  function start() {
+    clearTimeout(retry);
+    if (retired || document.hidden) return;
+    if (rate) url.searchParams.set("fps",rate.value);
+    last = Date.now();
+    url.searchParams.set("t",last);
+    img.dataset.live = "false";
+    img.src = url.href;
+    msg.textContent = "Waiting for picture…";
+    metrics.textContent = "";
+  }
+  if (rate) {
+    const choices = fps === 5 ? [1,3,5,8] : [1,5,8,15,24,30];
+    rate.replaceChildren(...choices.map(n => new Option(n + " FPS",n,false,n === fps)));
+    rate.onchange = start;
+  }
+  img.onerror = () => {
+    if (retired || document.hidden || !img.hasAttribute("src")) return;
+    img.dataset.live = "false";
+    msg.textContent = "Reconnecting…";
+    clearTimeout(retry);
+    retry = setTimeout(start,3000);
+  };
   img.onload = () => { msg.textContent = ""; };
+  document.addEventListener("visibilitychange",() => {
+    if (document.hidden) {
+      clearTimeout(retry);
+      img.removeAttribute("src");
+    } else start();
+  });
+  streams.push(stats => {
+    const s = stats[kind];
+    if (!s) {
+      img.dataset.live = "false";
+      if (Date.now() - last > 6500) start();
+      return;
+    }
+    last = Date.now();
+    const live = s.state === "live";
+    const labels = {no_signal:"No signal · retrying", stale:"Picture stalled · retrying", waiting:"Waiting for picture…", reconnecting:"Reconnecting…"};
+    msg.textContent = live ? "" : labels[s.state] || "Waiting for picture…";
+    if (!live && kind === "hdmi" && capturing) setCapture(false);
+    img.dataset.live = String(live);
+    const bandwidth = s.kbps >= 1000 ? (s.kbps/1000).toFixed(2) + " Mbit/s" : Math.round(s.kbps) + " kbit/s";
+    metrics.textContent = live && s.fps ? s.fps.toFixed(1) + " FPS · " + s.delivery_ms + " ms · " + bandwidth : "";
+    metrics.title = "Frames per second, time from capture to server write, and JPEG payload bitrate";
+  });
   start();
+}
+async function refreshStreams() {
+  if (retired) return;
+  if (!document.hidden && streams.length) {
+    try {
+      const stats = await api("api/streams?viewer=" + viewer,{signal:AbortSignal.timeout(4500)});
+      streams.forEach(render => render(stats));
+    } catch {
+      streams.forEach(render => render({}));
+      if (capturing) setCapture(false);
+    }
+  }
+  setTimeout(refreshStreams,1600);
 }
 function configureSources(s) {
   const caps = s.capabilities;
-  $("mcpCmd").textContent = `claude mcp add --transport http kvm-eye ${location.origin}/mcp` + (s.authRequired ? ` --header "Authorization: Bearer <token>"` : "");
+  if (s.machine) {
+    const label = s.machine.name === s.machine.id ? s.machine.id : s.machine.name + " (" + s.machine.id + ")";
+    $("machineName").textContent = s.machine.name;
+    $("machineName").title = s.machine.id;
+    $("machineID").textContent = s.machine.name === s.machine.id ? "" : s.machine.id;
+    document.title = label + " · kvm-eye";
+    $("uploadPath").closest(".row").hidden = true;
+  }
+  $("mcpCmd").textContent = `claude mcp add --transport http kvm-eye${s.machine ? "-" + s.machine.id : ""} ${new URL("mcp",location.href).href}` + (s.authRequired ? ` --header "Authorization: Bearer <token>"` : "");
   const display = caps.video || caps.webcam;
   const panel = (id, show) => { $(id).closest(".panel").hidden = !show; };
   panel("hdmiImg", caps.video);
@@ -364,9 +444,10 @@ function configureSources(s) {
   panel("rpcBtn", caps.jetkvm);
   $("kvmlink").hidden = !s.kvmUrl;
   if (!caps.pointer) $("hdmiView").title = "View only";
-  if (caps.video) stream($("hdmiImg"), "/stream/hdmi.mjpg", $("hdmiMsg"));
-  if (caps.webcam) stream($("camImg"), "/stream/webcam.mjpg", $("camMsg"));
-  if (caps.screen) stream($("screenImg"), "/stream/screen.mjpg", $("screenMsg"));
+  if (caps.video) stream("hdmi","hdmi",s.videoSource === "jetkvm" ? 5 : 15);
+  if (caps.webcam) stream("webcam","cam");
+  if (caps.screen) stream("screen","screen");
+  if (display) refreshStreams();
   if (caps.compare) { refreshCompare(); setInterval(refreshCompare, 6000); }
   if (display) {
     refreshDisplay();
@@ -383,8 +464,13 @@ function configureSources(s) {
 // Status.
 let lastStatus = null;
 async function refreshStatus() {
+  if (refreshStatus.pending) return;
+  refreshStatus.pending = true;
   try {
-    const s = await api("/api/status");
+    // Render the selected machine and start independent video before waiting
+    // on optional JetKVM RPC calls, even if the device is offline.
+    const s = await api(lastStatus ? "api/status" : "api/status?devices=0", {signal:AbortSignal.timeout(9000)});
+    if (!lastStatus && s.capabilities.jetkvm) setTimeout(refreshStatus,0);
     if (!lastStatus) configureSources(s);
     lastStatus = s;
     const k = s.kvm || {};
@@ -393,12 +479,12 @@ async function refreshStatus() {
     chips.push(`<span class="chip">v${s.version}</span>`);
     if (!s.capabilities.video && !s.capabilities.webcam && !s.capabilities.input) chips.push('<span class="chip warn">No devices configured. Open Connection diagnostics for setup help.</span>');
     if (s.kvmError) chips.push(`<span class="chip bad">JetKVM: ${esc(s.kvmError)}</span>`);
-    if (v.ready !== undefined) chips.push(`<span class="chip ${v.ready ? "ok" : "warn"}">HDMI <b>${v.ready ? v.width + "×" + v.height : "no signal"}</b></span>`);
+    if (v.ready !== undefined) chips.push(`<span class="chip ${v.ready ? "ok" : "warn"}">HDMI <b>${v.ready ? esc(v.width) + "×" + esc(v.height) : "no signal"}</b></span>`);
     if (s.capabilities.webcam) chips.push(`<span class="chip ${s.webcam === "ok" ? "ok" : "warn"}">Webcam <b>${esc(s.webcam)}</b></span>`);
     const q = s.quad || {};
     if (s.capabilities.screen) chips.push(`<span class="chip ${q.found ? "ok" : "warn"}">Screen <b>${q.found ? (esc(q.method) + " " + Math.round(q.score * 100) + "%") : "not found"}</b>${s.pinned ? " (manual)" : ""}</span>`);
     if (k.VirtualMediaState) chips.push(`<span class="chip">Media <b>${esc(k.VirtualMediaState.filename || k.VirtualMediaState.url || "mounted")}</b></span>`);
-    if (k.UsbDevices) chips.push(`<span class="chip">USB <b>${Object.entries(k.UsbDevices).filter(([, on]) => on).map(([n]) => n.replace(/_/g, " ")).join(", ") || "none"}</b></span>`);
+    if (k.UsbDevices) chips.push(`<span class="chip">USB <b>${Object.entries(k.UsbDevices).filter(([, on]) => on).map(([n]) => esc(n.replace(/_/g, " "))).join(", ") || "none"}</b></span>`);
     if (k.ATXState) chips.push(`<span class="chip">Power LED <b>${k.ATXState.power ? "on" : "off"}</b></span>`);
     if (k.KeyboardLayout) chips.push(`<span class="chip">Layout <b>${esc(k.KeyboardLayout)}</b> ${esc(k.KeyboardTargetSystem || "")}</span>`);
     $("chips").innerHTML = chips.join("");
@@ -410,14 +496,16 @@ async function refreshStatus() {
     $("usbBoxes").closest(".panel").hidden = !k.UsbDevices;
     renderUsb(k.UsbDevices);
   } catch (e) { $("chips").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
+  finally { refreshStatus.pending = false; }
 }
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-setInterval(refreshStatus, 5000); refreshStatus();
+setInterval(() => { if (!document.hidden && !retired) refreshStatus(); }, 5000); refreshStatus();
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !retired) refreshStatus(); });
 
 async function refreshCompare() {
-  if ($("compare").hidden) return;
+  if (retired || document.hidden || $("compare").hidden) return;
   try {
-    const c = await api("/api/compare");
+    const c = await api("api/compare");
     $("cmpSummary").textContent = c.summary;
     $("cmpSummary").className = c.similarity && c.similarity.verdict === "same" ? "ok" : (!c.hdmiSignal && c.screenFound ? "warn" : "muted");
     $("cmpScore").textContent = c.similarity ? `similarity ${Math.round(c.similarity.score * 100)}%` : "";
@@ -428,14 +516,14 @@ async function refreshCompare() {
 const mode = $("displayMode");
 const labels = {auto:"Automatic", hdmi:"KVM video", screen:"Built-in screen", webcam:"Raw webcam"};
 function openSnapshot(url) {
-  $("lightbox").querySelector("img").src = url;
+  $("lightbox").querySelector("img").src = mediaURL(url);
   $("lightbox").classList.add("on");
 }
-$("displayOpen").onclick = () => openSnapshot("/snap/display.jpg?t=" + Date.now());
-$("otherOpen").onclick = () => openSnapshot("/snap/display.jpg?alternate=1&t=" + Date.now());
+$("displayOpen").onclick = () => openSnapshot("snap/display.jpg?t=" + Date.now());
+$("otherOpen").onclick = () => openSnapshot("snap/display.jpg?alternate=1&t=" + Date.now());
 mode.onchange = async () => {
   mode.disabled = true;
-  try { await api("/api/display", {json:{source:mode.value}}); }
+  try { await api("api/display", {json:{source:mode.value}}); }
   catch(e) { toast(e.message, true); }
   finally { mode.disabled = false; }
   refreshDisplay();
@@ -444,7 +532,7 @@ let refreshID = 0;
 async function refreshDisplay() {
   const id = ++refreshID;
   try {
-    const f = await api("/api/display");
+    const f = await api("api/display");
     if (id !== refreshID || mode.disabled) return;
     if (document.activeElement !== mode) mode.value = f.mode;
     const live = f.live;
@@ -458,7 +546,7 @@ async function refreshDisplay() {
 async function refreshHistory() {
   try {
     const panel = $("historyPanel");
-    const data = await api("/api/history?max_frames=12");
+    const data = await api("api/history?max_frames=12");
     panel.hidden = !data.enabled;
     if (!panel.open) return;
     const strip = $("historyStrip");
@@ -471,7 +559,7 @@ async function refreshHistory() {
     for (const f of frames) {
       for (const source of [f.source, f.alternate].filter(Boolean)) {
         const button = document.createElement("button"), img = new Image();
-        img.src = "/api/history/" + f.id + (source === f.source ? "" : "?alternate=1");
+        img.src = mediaURL("api/history/" + f.id + (source === f.source ? "" : "?alternate=1"));
         img.alt = labels[source];
         button.append(img, new Date(f.at).toLocaleTimeString() + " · " + labels[source]);
         button.onclick = () => openSnapshot(img.src);
@@ -507,7 +595,7 @@ function sendKey(code, press) {
   const key = HID[code];
   if (!key || (!press && !heldKeys.has(code))) return;
   if (press) heldKeys.add(code); else heldKeys.delete(code);
-  keyQueue = keyQueue.then(() => api("/api/input/keypress", {json:{key,press}})).catch(e => toast(e.message, true));
+  keyQueue = keyQueue.then(() => api("api/input/keypress", {json:{key,press}})).catch(e => toast(e.message, true));
 }
 function releaseKeys() { for (const code of heldKeys) sendKey(code, false); }
 document.addEventListener("keydown", (e) => {
@@ -516,17 +604,27 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault(); if (!e.repeat) sendKey(e.code, true);
 });
 document.addEventListener("keyup", (e) => { if (!capturing) return; e.preventDefault(); sendKey(e.code, false); });
-window.addEventListener("blur", releaseKeys);
+window.addEventListener("blur", () => { if (capturing) setCapture(false); });
+$("allMachines").onclick = async event => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
+  event.preventDefault();
+  setCapture(false);
+  await keyQueue;
+  if (controlToken) {
+    try { await api("api/control", {method:"DELETE"}); } catch { /* reservation expires independently */ }
+  }
+  location.assign("/");
+};
 
-document.querySelectorAll("[data-keys]").forEach(b => b.onclick = () => api("/api/input/press_key", { json: { keys: b.dataset.keys } }).then(() => toast("Sent " + b.dataset.keys)).catch(e => toast(e.message, true)));
-$("typeBtn").onclick = () => { const text = $("typeText").value; if (!text) return; api("/api/input/type_text", { json: { text } }).then(() => { toast("Typed"); $("typeText").value = ""; }).catch(e => toast(e.message, true)); };
-$("keysBtn").onclick = () => api("/api/input/press_key", { json: { keys: $("keysText").value } }).then(() => toast("Sent")).catch(e => toast(e.message, true));
+document.querySelectorAll("[data-keys]").forEach(b => b.onclick = () => api("api/input/press_key", { json: { keys: b.dataset.keys } }).then(() => toast("Sent " + b.dataset.keys)).catch(e => toast(e.message, true)));
+$("typeBtn").onclick = () => { const text = $("typeText").value; if (!text) return; api("api/input/type_text", { json: { text } }).then(() => { toast("Typed"); $("typeText").value = ""; }).catch(e => toast(e.message, true)); };
+$("keysBtn").onclick = () => api("api/input/press_key", { json: { keys: $("keysText").value } }).then(() => toast("Sent")).catch(e => toast(e.message, true));
 
 // Click on the HDMI picture -> click on the computer (screenshot pixels).
 $("hdmiView").addEventListener("click", (e) => {
-  const img = $("hdmiImg"); if (!lastStatus?.capabilities.pointer || !img.naturalWidth) return;
+  const img = $("hdmiImg"); if (!lastStatus?.capabilities.pointer || !img.naturalWidth || img.dataset.live !== "true") return;
   const p = imgPoint(img, e); if (!p) return;
-  api("/api/input/click", { json: { x: Math.round(p.x), y: Math.round(p.y) } }).catch(err => toast(err.message, true));
+  api("api/input/click", { json: { x: Math.round(p.x), y: Math.round(p.y) } }).catch(err => toast(err.message, true));
 });
 function imgPoint(img, e) {
   // object-fit: contain -> find the drawn picture inside the element.
@@ -548,14 +646,14 @@ $("wolBtn").onclick = () => rpc("sendWOLMagicPacket", { macAddress: $("wolMac").
 // Screen corners by hand.
 let corners = null;
 $("cornersBtn").onclick = () => { corners = []; drawCorners(); $("cornersHelp").textContent = "Click the 4 corners of the screen on the webcam picture."; };
-$("autoBtn").onclick = () => api("/api/quad", { method: "DELETE" }).then(() => { corners = null; drawCorners(); $("cornersHelp").textContent = ""; toast("Automatic detection"); });
-$("detectBtn").onclick = () => api("/api/detect", { method: "POST" }).then(q => toast(q.found ? `Found (${q.method}, ${Math.round(q.score * 100)}%)` : "Not found")).catch(e => toast(e.message, true));
+$("autoBtn").onclick = () => api("api/quad", { method: "DELETE" }).then(() => { corners = null; drawCorners(); $("cornersHelp").textContent = ""; toast("Automatic detection"); });
+$("detectBtn").onclick = () => api("api/detect", { method: "POST" }).then(q => toast(q.found ? `Found (${q.method}, ${Math.round(q.score * 100)}%)` : "Not found")).catch(e => toast(e.message, true));
 $("camView").addEventListener("click", (e) => {
   if (!corners) return;
   const p = imgPoint($("camImg"), e); if (!p) return;
   corners.push([p.x, p.y]); drawCorners();
   if (corners.length === 4) {
-    api("/api/quad", { json: { points: corners } }).then(() => { toast("Corners set"); $("cornersHelp").textContent = "Manual corners (Automatic to undo)."; }).catch(err => toast(err.message, true));
+    api("api/quad", { json: { points: corners } }).then(() => { toast("Corners set"); $("cornersHelp").textContent = "Manual corners (Automatic to undo)."; }).catch(err => toast(err.message, true));
     corners = null; setTimeout(drawCorners, 1500);
   }
 });
@@ -569,14 +667,15 @@ function drawCorners() {
 
 // Virtual media.
 async function refreshMedia() {
+  if (retired || document.hidden) return;
   try {
-    const m = await api("/api/media");
+    const m = await api("api/media");
     const mounted = m.mounted || null;
     const space = m.space ? `${(m.space.bytesFree / 1e9).toFixed(1)} GB free` : "";
     $("mediaInfo").textContent = (mounted ? `mounted: ${mounted.filename || mounted.url} (${mounted.mode})` : "nothing mounted") + (space ? " · " + space : "");
     $("mediaTable").innerHTML = (m.files || []).map(f => `<tr><td>${esc(f.filename)}</td><td class="n">${(f.size / 1e6).toFixed(0)} MB</td>
       <td style="text-align:right;white-space:nowrap">${f.filename.endsWith(".incomplete") ? "" : `<button data-mount="${esc(f.filename)}" data-mode="CDROM">CD</button> <button data-mount="${esc(f.filename)}" data-mode="Disk">Disk</button>`}</td></tr>`).join("");
-    $("mediaTable").querySelectorAll("[data-mount]").forEach(b => b.onclick = () => api("/api/media/mount", { json: { filename: b.dataset.mount, mode: b.dataset.mode } }).then(() => { toast("Mounted"); refreshMedia(); }).catch(e => toast(e.message, true)));
+    $("mediaTable").querySelectorAll("[data-mount]").forEach(b => b.onclick = () => api("api/media/mount", { json: { filename: b.dataset.mount, mode: b.dataset.mode } }).then(() => { toast("Mounted"); refreshMedia(); }).catch(e => toast(e.message, true)));
     $("usbChanged").textContent = m.usbChangedByKvmEye ? "Mass storage was turned on by kvm-eye; Unmount puts the USB functions back." : "";
     const u = m.upload;
     if (u) {
@@ -586,13 +685,14 @@ async function refreshMedia() {
     }
   } catch (e) { $("mediaInfo").textContent = e.message; }
 }
-$("unmountBtn").onclick = () => api("/api/media/unmount", { method: "POST" }).then(() => { toast("Unmounted"); refreshMedia(); }).catch(e => toast(e.message, true));
-$("mountUrlBtn").onclick = () => api("/api/media/mount", { json: { url: $("mountUrl").value.trim(), mode: "CDROM" } }).then(() => { toast("Mounted"); refreshMedia(); }).catch(e => toast(e.message, true));
-$("uploadPathBtn").onclick = () => api("/api/media/upload", { json: { path: $("uploadPath").value.trim() } }).then(() => { toast("Upload started"); setTimeout(refreshMedia, 800); }).catch(e => toast(e.message, true));
+$("unmountBtn").onclick = () => api("api/media/unmount", { method: "POST" }).then(() => { toast("Unmounted"); refreshMedia(); }).catch(e => toast(e.message, true));
+$("mountUrlBtn").onclick = () => api("api/media/mount", { json: { url: $("mountUrl").value.trim(), mode: "CDROM" } }).then(() => { toast("Mounted"); refreshMedia(); }).catch(e => toast(e.message, true));
+$("uploadPathBtn").onclick = () => api("api/media/upload", { json: { path: $("uploadPath").value.trim() } }).then(() => { toast("Upload started"); setTimeout(refreshMedia, 800); }).catch(e => toast(e.message, true));
 $("uploadBtn").onclick = () => {
   const f = $("uploadFile").files[0]; if (!f) return;
   const xhr = new XMLHttpRequest();
-  xhr.open("POST", "/api/media/upload?name=" + encodeURIComponent(f.name));
+  xhr.open("POST", "api/media/upload?name=" + encodeURIComponent(f.name));
+  if (revision) xhr.setRequestHeader("X-KVM-Revision", revision);
   if (controlToken) xhr.setRequestHeader("X-KVM-Control", controlToken);
   $("uploadProgress").hidden = false;
   xhr.upload.onprogress = (e) => { $("uploadProgress").max = e.total; $("uploadProgress").value = e.loaded; $("uploadInfo").textContent = `Sending to kvm-eye: ${(e.loaded / 1e6).toFixed(0)} / ${(e.total / 1e6).toFixed(0)} MB`; };
@@ -605,7 +705,7 @@ let usbState = null;
 function renderUsb(d) {
   if (!d || JSON.stringify(d) === JSON.stringify(usbState)) return;
   usbState = d;
-  $("usbBoxes").innerHTML = Object.entries(d).map(([k, v]) => `<label class="chip"><input type="checkbox" data-usb="${k}" ${v ? "checked" : ""}> ${k.replace(/_/g, " ")}</label>`).join("");
+  $("usbBoxes").innerHTML = Object.entries(d).map(([k, v]) => `<label class="chip"><input type="checkbox" data-usb="${esc(k)}" ${v ? "checked" : ""}> ${esc(k.replace(/_/g, " "))}</label>`).join("");
 }
 $("usbApply").onclick = () => {
   const devices = {}; document.querySelectorAll("[data-usb]").forEach(c => devices[c.dataset.usb] = c.checked);
@@ -640,7 +740,7 @@ function addAct(ev, fresh) {
   const who = ev.source === "mcp" ? (ev.client || "agent") : "web";
   d.innerHTML = `<span class="t">${t}</span><span class="who ${ev.source}">${esc(who)}</span>
     <span class="what"><b>${esc(ev.tool)}</b> <span class="${ev.error ? "bad" : "muted"}">${ev.error ? "Failed · " : ""}${Math.round(ev.durationMs)} ms</span></span>
-    ${ev.hasImage ? `<img loading="lazy" src="/api/activity/${ev.id}" alt="">` : "<span></span>"}`;
+    ${ev.hasImage ? `<img loading="lazy" src="${esc(mediaURL("api/activity/" + ev.id))}" alt="">` : "<span></span>"}`;
   const img = d.querySelector("img");
   if (img) img.onclick = () => { $("lightbox").querySelector("img").src = img.src; $("lightbox").classList.add("on"); };
   actList.prepend(d);
@@ -653,13 +753,14 @@ function addAct(ev, fresh) {
   }
 }
 $("lightbox").onclick = () => $("lightbox").classList.remove("on");
-api("/api/activity").then(list => list.forEach(ev => addAct(ev, false))).catch(() => {});
+api("api/activity").then(list => list.forEach(ev => addAct(ev, false))).catch(() => {});
 (function sse() {
-  const es = new EventSource("/api/activity/stream");
+  if (retired) return;
+  const es = new EventSource(mediaURL("api/activity/stream"));
   es.onmessage = (m) => { try { addAct(JSON.parse(m.data), true); } catch (e) {} };
   es.onerror = () => { es.close(); setTimeout(sse, 3000); };
 })();
 </script>
-<script src="/console.js"></script>
+<script src="console.js"></script>
 </body>
 </html>

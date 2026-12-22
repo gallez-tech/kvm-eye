@@ -32,7 +32,7 @@
   async function refreshControl() {
     const id = generation;
     try {
-      const s = await api("/api/control");
+      const s = await api("api/control");
       if (generation === id) showControl(s);
     } catch (e) { $("controlState").textContent = e.message; }
   }
@@ -42,7 +42,7 @@
     generation++;
     try {
       const opts = release ? {method:"DELETE"} : {json:{ttl:Number($("controlTTL").value), takeover}};
-      const s = await api("/api/control", opts);
+      const s = await api("api/control", opts);
       controlToken = s.token || "";
       showControl(s);
     } catch (e) { toast(e.message, true); }
@@ -123,7 +123,7 @@
     $("inspectMessage").textContent = "Loading snapshot…";
     $("inspectRefresh").disabled = true;
     try {
-      const r = await fetch("/snap/display.jpg", {cache:"no-store"});
+      const r = await fetch(mediaURL("snap/display.jpg"), {cache:"no-store"});
       if (!r.ok) throw new Error("No live snapshot");
       const next = r.headers.get("X-Display-Source");
       const blob = await r.blob();
@@ -190,11 +190,11 @@
           if (!p || source !== "hdmi") throw new Error("Select a target on a KVM video snapshot first.");
           [opts.x,opts.y] = p;
         }
-        path = "/api/input/" + kind + "_and_wait";
+        path = "api/input/" + kind + "_and_wait";
       } else if (kind === "change" || kind === "text") {
-        path = "/api/display/wait/" + (kind === "change" && region ? "region" : kind);
+        path = "api/display/wait/" + (kind === "change" && region ? "region" : kind);
       } else {
-        path = "/api/display/" + kind;
+        path = "api/display/" + kind;
       }
       check = new AbortController();
       $("inspectFields").disabled = true;
@@ -237,7 +237,7 @@
       list.append(div);
     }
     try {
-      const d = await api("/api/diagnostics");
+      const d = await api("api/diagnostics");
       status.className = d.ok ? "ok" : "warn";
       status.textContent = d.ok ? "Checks passed" : "Check the connection";
       for (const [label, f] of [["KVM video",d.video], ["Webcam",d.camera]]) {
@@ -248,7 +248,7 @@
           f.custom_ice && "Custom ICE", link?.pair, link?.relayed && "Relayed",
           link?.rtt_ms && `${Math.round(link.rtt_ms)} ms RTT`, link?.loss_rate != null && `${(link.loss_rate*100).toFixed(1)}% loss`]);
       }
-      line(["JetKVM " + d.jetkvm, "Input " + d.input, d.pointer && "Pointer enabled", d.history && "History enabled"]);
+      line(["JetKVM " + d.jetkvm, "Input " + d.input, d.inputStatus, d.pointer && "Pointer enabled", d.history && "History enabled"]);
       line([d.vision ? "OpenCV available" : "Portable build", d.ffmpeg ? "FFmpeg available" : "FFmpeg unavailable",
         d.ocr.available ? "OCR " + d.ocr.language : d.ocr.reason || "OCR unavailable"]);
       for (const hint of d.hints || []) line([hint]);
