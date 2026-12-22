@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kvm-eye</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #16181d; --muted: #5d6470; --line: #dfe3e8;
+  --accent: #2257d6; --ok: #18794e; --warn: #a35200; --bad: #c4302b; --chip: #eef1f5;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111317; --panel: #1a1d23; --ink: #e8eaee; --muted: #9aa2ae; --line: #2c313a;
+          --accent: #6b9bff; --ok: #4cc38a; --warn: #f0a04b; --bad: #ff6b63; --chip: #242830; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { background: var(--chip); border-radius: 999px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+.chip b { font-weight: 600; }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+main { padding: 12px 16px 40px; display: grid; gap: 12px; }
+.views { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
+.panel h2 { font-size: 13px; margin: 0 0 8px; font-weight: 650; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.panel h2 small { font-weight: 400; color: var(--muted); }
+.view { position: relative; background: #000; border-radius: 6px; overflow: hidden; aspect-ratio: 16/9; display: grid; place-items: center; }
+.view img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.view .msg { position: absolute; color: #ccc; font-size: 13px; padding: 12px; text-align: center; }
+.view.capture { outline: 2px solid var(--accent); }
+.view svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#compare { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+#compare .score { font-variant-numeric: tabular-nums; font-weight: 650; }
+.controls { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: var(--chip); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.on { background: var(--accent); color: #fff; }
+input[type=text], input:not([type]), select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0; }
+textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; max-height: 260px; font-size: 12px; margin: 6px 0 0; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+td { padding: 4px 4px; border-top: 1px solid var(--line); vertical-align: middle; }
+td.n { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.muted { color: var(--muted); font-size: 12px; }
+progress { width: 100%; }
+#toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; max-width: 90vw; z-index: 10; }
+#toast.show { opacity: .95; }
+code { font-family: ui-monospace, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>kvm-eye</h1>
+  <div class="chips" id="chips"><span class="chip">loading…</span></div>
+  <div style="flex:1"></div>
+  <a id="kvmlink" class="muted" target="_blank" rel="noopener">JetKVM web UI</a>
+</header>
+<main>
+  <div class="panel" id="compare"><b>Comparison</b><span id="cmpSummary" class="muted">…</span><span class="score" id="cmpScore"></span></div>
+
+  <div class="views">
+    <div class="panel">
+      <h2>HDMI (JetKVM) <small id="hdmiInfo"></small></h2>
+      <div class="view" id="hdmiView" tabindex="0" title="Click to click on the computer (needs the absolute mouse). Focus and turn on keyboard capture to type.">
+        <img id="hdmiImg" alt="HDMI">
+        <div class="msg" id="hdmiMsg"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Built-in screen (webcam, straightened) <small id="screenInfo"></small></h2>
+      <div class="view"><img id="screenImg" alt="Screen"><div class="msg" id="screenMsg"></div></div>
+    </div>
+    <div class="panel">
+      <h2>Webcam <small id="camInfo"></small></h2>
+      <div class="view" id="camView"><img id="camImg" alt="Webcam"><svg id="camSvg"></svg><div class="msg" id="camMsg"></div></div>
+      <div class="row">
+        <button id="detectBtn">Detect now</button>
+        <button id="cornersBtn">Set corners by hand</button>
+        <button id="autoBtn">Automatic</button>
+        <span class="muted" id="cornersHelp"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="panel">
+      <h2>Keyboard</h2>
+      <div class="row">
+        <button id="captureBtn">Capture keyboard</button>
+        <span class="muted">Keys go to the computer while on (Esc twice to stop).</span>
+      </div>
+      <div class="row">
+        <button data-keys="ctrl+alt+delete">Ctrl+Alt+Del</button>
+        <button data-keys="meta">Win</button>
+        <button data-keys="enter">Enter</button>
+        <button data-keys="escape">Esc</button>
+        <button data-keys="tab">Tab</button>
+        <button data-keys="f12">F12</button>
+        <button data-keys="f2">F2</button>
+        <button data-keys="f10">F10</button>
+        <button data-keys="alt+f4">Alt+F4</button>
+      </div>
+      <div class="row">
+        <input id="typeText" placeholder="Text to type" style="flex:1">
+        <button id="typeBtn" class="primary">Type</button>
+      </div>
+      <div class="row">
+        <input id="keysText" placeholder="Key combination, e.g. ctrl+shift+esc" style="flex:1">
+        <button id="keysBtn">Press</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Power</h2>
+      <div class="row" id="atxRow">
+        <button data-power="power-short">Power button</button>
+        <button data-power="power-long">Hold power (force off)</button>
+        <button data-power="reset">Reset</button>
+      </div>
+      <div class="row">
+        <button id="wakeBtn">Wake (USB)</button>
+        <input id="wolMac" placeholder="MAC for Wake-on-LAN" style="flex:1">
+        <button id="wolBtn">Send WOL</button>
+      </div>
+      <p class="muted" id="atxInfo"></p>
+    </div>
+
+    <div class="panel">
+      <h2>Virtual media <small id="mediaInfo"></small></h2>
+      <table id="mediaTable"></table>
+      <div class="row">
+        <button id="unmountBtn">Unmount</button>
+        <span class="muted" id="usbChanged"></span>
+      </div>
+      <div class="row">
+        <input type="file" id="uploadFile" accept=".iso,.img">
+        <button id="uploadBtn">Upload</button>
+      </div>
+      <div class="row">
+        <input id="uploadPath" placeholder="or a path on the kvm-eye host" style="flex:1">
+        <button id="uploadPathBtn">Upload path</button>
+      </div>
+      <div class="row">
+        <input id="mountUrl" placeholder="or mount an http(s) URL" style="flex:1">
+        <button id="mountUrlBtn">Mount URL</button>
+      </div>
+      <progress id="uploadProgress" max="1" value="0" hidden></progress>
+      <div class="muted" id="uploadInfo"></div>
+    </div>
+
+    <div class="panel">
+      <h2>USB functions</h2>
+      <div id="usbBoxes" class="row"></div>
+      <div class="row"><button id="usbApply">Apply</button><span class="muted">The computer sees the USB device again after a change.</span></div>
+    </div>
+
+    <div class="panel">
+      <h2>JetKVM method</h2>
+      <div class="row">
+        <input id="rpcMethod" list="rpcMethods" placeholder="getVideoState" style="flex:1">
+        <button id="rpcBtn" class="primary">Call</button>
+      </div>
+      <datalist id="rpcMethods"></datalist>
+      <textarea id="rpcParams" rows="3" placeholder='{"param": "value"}'></textarea>
+      <pre id="rpcOut"></pre>
+    </div>
+
+    <div class="panel">
+      <h2>MCP for agents</h2>
+      <p class="muted">Streamable HTTP endpoint. Tools: webcam_snapshot, screen_view, hdmi_screenshot, compare, detect_screen, set_screen_corners, jetkvm_rpc, media_*, and kvm_* (the tools of the JetKVM).</p>
+      <pre id="mcpCmd"></pre>
+    </div>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const toast = (t, bad) => { const e = $("toast"); e.textContent = t; e.style.background = bad ? "var(--bad)" : ""; e.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("show"), 3500); };
+async function api(path, opts = {}) {
+  const o = { ...opts };
+  if (o.json !== undefined) { o.method = o.method || "POST"; o.headers = { "Content-Type": "application/json" }; o.body = JSON.stringify(o.json); delete o.json; }
+  const r = await fetch(path, o);
+  const ct = r.headers.get("Content-Type") || "";
+  const body = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((body && body.error && (body.error.message || body.error)) || (body && body.content && body.content.map(c => c.text).join(" ")) || r.statusText);
+  return body;
+}
+const rpc = (method, params) => api("/api/rpc", { json: { method, params } }).then(r => r.result);
+
+// Streams: MJPEG img tags, restarted when they break.
+function stream(img, url, msg) {
+  const start = () => { img.src = url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(); };
+  img.onerror = () => { msg.textContent = "No picture (retrying)…"; setTimeout(start, 3000); };
+  img.onload = () => { msg.textContent = ""; };
+  start();
+}
+stream($("hdmiImg"), "/stream/hdmi.mjpg", $("hdmiMsg"));
+stream($("screenImg"), "/stream/screen.mjpg", $("screenMsg"));
+stream($("camImg"), "/stream/webcam.mjpg", $("camMsg"));
+
+// Status.
+let lastStatus = null;
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status");
+    lastStatus = s;
+    const k = s.kvm || {};
+    const v = k.VideoState || {};
+    const chips = [];
+    chips.push(`<span class="chip">v${s.version}</span>`);
+    if (s.kvmError) chips.push(`<span class="chip bad">JetKVM: ${esc(s.kvmError)}</span>`);
+    if (v.ready !== undefined) chips.push(`<span class="chip ${v.ready ? "ok" : "warn"}">HDMI <b>${v.ready ? v.width + "×" + v.height : "no signal"}</b></span>`);
+    chips.push(`<span class="chip ${s.webcam === "ok" ? "ok" : "warn"}">Webcam <b>${s.webcam === "ok" ? "ok" : esc(s.webcam)}</b></span>`);
+    const q = s.quad || {};
+    chips.push(`<span class="chip ${q.found ? "ok" : "warn"}">Screen <b>${q.found ? (q.method + " " + Math.round(q.score * 100) + "%") : "not found"}</b>${s.pinned ? " (manual)" : ""}</span>`);
+    if (k.VirtualMediaState) chips.push(`<span class="chip">Media <b>${esc(k.VirtualMediaState.filename || k.VirtualMediaState.url || "mounted")}</b></span>`);
+    if (k.UsbDevices) chips.push(`<span class="chip">USB <b>${Object.entries(k.UsbDevices).filter(([, on]) => on).map(([n]) => n.replace(/_/g, " ")).join(", ") || "none"}</b></span>`);
+    if (k.ATXState) chips.push(`<span class="chip">Power LED <b>${k.ATXState.power ? "on" : "off"}</b></span>`);
+    if (k.KeyboardLayout) chips.push(`<span class="chip">Layout <b>${esc(k.KeyboardLayout)}</b> ${esc(k.KeyboardTargetSystem || "")}</span>`);
+    $("chips").innerHTML = chips.join("");
+    if (s.kvmUrl) { $("kvmlink").href = s.kvmUrl; }
+    $("hdmiInfo").textContent = v.ready ? `${v.width}×${v.height} ${v.fps || ""} fps` : "";
+    $("screenInfo").textContent = q.found ? `${q.method}${s.pinned ? " (manual)" : ""}, ${Math.round(s.quadAgeSeconds)} s ago` : (s.quadError || "");
+    $("camInfo").textContent = q.box ? `YOLO ${q.box.class} ${Math.round(q.box.confidence * 100)}%` : "";
+    $("atxInfo").textContent = k.ATXState ? `ATX: power LED ${k.ATXState.power ? "on" : "off"}, disk LED ${k.ATXState.hdd ? "on" : "off"}. Power buttons need the ATX Power Control extension.` : "";
+    renderUsb(k.UsbDevices);
+  } catch (e) { $("chips").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
+}
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+setInterval(refreshStatus, 5000); refreshStatus();
+
+async function refreshCompare() {
+  try {
+    const c = await api("/api/compare");
+    $("cmpSummary").textContent = c.summary;
+    $("cmpSummary").className = c.similarity && c.similarity.verdict === "same" ? "ok" : (!c.hdmiSignal && c.screenFound ? "warn" : "muted");
+    $("cmpScore").textContent = c.similarity ? `similarity ${Math.round(c.similarity.score * 100)}%` : "";
+  } catch (e) { $("cmpSummary").textContent = e.message; }
+}
+setInterval(refreshCompare, 6000); refreshCompare();
+
+// Keyboard: KeyboardEvent.code -> HID usage.
+const HID = (() => {
+  const m = {};
+  "abcdefghijklmnopqrstuvwxyz".split("").forEach((c, i) => m["Key" + c.toUpperCase()] = 4 + i);
+  "1234567890".split("").forEach((c, i) => m["Digit" + c] = 30 + i);
+  Object.assign(m, { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46, BracketLeft: 47, BracketRight: 48,
+    Backslash: 49, Semicolon: 51, Quote: 52, Backquote: 53, Comma: 54, Period: 55, Slash: 56, CapsLock: 57,
+    PrintScreen: 70, ScrollLock: 71, Pause: 72, Insert: 73, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78,
+    ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, NumLock: 83, NumpadDivide: 84, NumpadMultiply: 85,
+    NumpadSubtract: 86, NumpadAdd: 87, NumpadEnter: 88, NumpadDecimal: 99, IntlBackslash: 100, ContextMenu: 101,
+    ControlLeft: 224, ShiftLeft: 225, AltLeft: 226, MetaLeft: 227, ControlRight: 228, ShiftRight: 229, AltRight: 230, MetaRight: 231 });
+  for (let i = 1; i <= 12; i++) m["F" + i] = 57 + i;
+  for (let i = 1; i <= 9; i++) m["Numpad" + i] = 88 + i;
+  m.Numpad0 = 98;
+  return m;
+})();
+let capturing = false, lastEsc = 0;
+function setCapture(on) { capturing = on; $("captureBtn").classList.toggle("on", on); $("hdmiView").classList.toggle("capture", on); $("captureBtn").textContent = on ? "Capturing keyboard" : "Capture keyboard"; }
+$("captureBtn").onclick = () => setCapture(!capturing);
+const sendKey = (code, press) => { const key = HID[code]; if (key) api("/api/input/keypress", { json: { key, press } }).catch(e => toast(e.message, true)); };
+document.addEventListener("keydown", (e) => {
+  if (!capturing) return;
+  if (e.code === "Escape") { const now = Date.now(); if (now - lastEsc < 600) { setCapture(false); sendKey("Escape", false); return; } lastEsc = now; }
+  e.preventDefault(); if (!e.repeat) sendKey(e.code, true);
+});
+document.addEventListener("keyup", (e) => { if (!capturing) return; e.preventDefault(); sendKey(e.code, false); });
+window.addEventListener("blur", () => { if (capturing) Object.keys(HID).filter(c => /Control|Shift|Alt|Meta/.test(c)).forEach(c => sendKey(c, false)); });
+
+document.querySelectorAll("[data-keys]").forEach(b => b.onclick = () => api("/api/input/press_key", { json: { keys: b.dataset.keys } }).then(() => toast("Sent " + b.dataset.keys)).catch(e => toast(e.message, true)));
+$("typeBtn").onclick = () => { const text = $("typeText").value; if (!text) return; api("/api/input/type_text", { json: { text } }).then(() => { toast("Typed"); $("typeText").value = ""; }).catch(e => toast(e.message, true)); };
+$("keysBtn").onclick = () => api("/api/input/press_key", { json: { keys: $("keysText").value } }).then(() => toast("Sent")).catch(e => toast(e.message, true));
+
+// Click on the HDMI picture -> click on the computer (screenshot pixels).
+$("hdmiView").addEventListener("click", (e) => {
+  const img = $("hdmiImg"); if (!img.naturalWidth) return;
+  const p = imgPoint(img, e); if (!p) return;
+  api("/api/input/click", { json: { x: Math.round(p.x), y: Math.round(p.y) } }).catch(err => toast(err.message, true));
+});
+function imgPoint(img, e) {
+  // object-fit: contain -> find the drawn picture inside the element.
+  const r = img.getBoundingClientRect(), iw = img.naturalWidth, ih = img.naturalHeight;
+  const s = Math.min(r.width / iw, r.height / ih), dw = iw * s, dh = ih * s;
+  const x = (e.clientX - r.left - (r.width - dw) / 2) / s, y = (e.clientY - r.top - (r.height - dh) / 2) / s;
+  if (x < 0 || y < 0 || x > iw || y > ih) return null;
+  return { x, y };
+}
+
+// Power.
+document.querySelectorAll("[data-power]").forEach(b => b.onclick = () => {
+  if (!confirm("Send " + b.textContent + " to the computer?")) return;
+  rpc("setATXPowerAction", { action: b.dataset.power }).then(() => toast("Sent")).catch(e => toast(e.message, true));
+});
+$("wakeBtn").onclick = () => rpc("wakeHost").then(() => toast("Wake sent")).catch(e => toast(e.message, true));
+$("wolBtn").onclick = () => rpc("sendWOLMagicPacket", { macAddress: $("wolMac").value.trim() }).then(() => toast("Magic packet sent")).catch(e => toast(e.message, true));
+
+// Screen corners by hand.
+let corners = null;
+$("cornersBtn").onclick = () => { corners = []; drawCorners(); $("cornersHelp").textContent = "Click the 4 corners of the screen on the webcam picture."; };
+$("autoBtn").onclick = () => api("/api/quad", { method: "DELETE" }).then(() => { corners = null; drawCorners(); $("cornersHelp").textContent = ""; toast("Automatic detection"); });
+$("detectBtn").onclick = () => api("/api/detect", { method: "POST" }).then(q => toast(q.found ? `Found (${q.method}, ${Math.round(q.score * 100)}%)` : "Not found")).catch(e => toast(e.message, true));
+$("camView").addEventListener("click", (e) => {
+  if (!corners) return;
+  const p = imgPoint($("camImg"), e); if (!p) return;
+  corners.push([p.x, p.y]); drawCorners();
+  if (corners.length === 4) {
+    api("/api/quad", { json: { points: corners } }).then(() => { toast("Corners set"); $("cornersHelp").textContent = "Manual corners (Automatic to undo)."; }).catch(err => toast(err.message, true));
+    corners = null; setTimeout(drawCorners, 1500);
+  }
+});
+function drawCorners() {
+  const svg = $("camSvg"), img = $("camImg");
+  if (!corners || !img.naturalWidth) { svg.innerHTML = ""; return; }
+  svg.setAttribute("viewBox", `0 0 ${img.naturalWidth} ${img.naturalHeight}`);
+  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  svg.innerHTML = corners.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${img.naturalWidth / 120}" fill="#ff3b30"/>`).join("");
+}
+
+// Virtual media.
+async function refreshMedia() {
+  try {
+    const m = await api("/api/media");
+    const mounted = m.mounted || null;
+    const space = m.space ? `${(m.space.bytesFree / 1e9).toFixed(1)} GB free` : "";
+    $("mediaInfo").textContent = (mounted ? `mounted: ${mounted.filename || mounted.url} (${mounted.mode})` : "nothing mounted") + (space ? " · " + space : "");
+    $("mediaTable").innerHTML = (m.files || []).map(f => `<tr><td>${esc(f.filename)}</td><td class="n">${(f.size / 1e6).toFixed(0)} MB</td>
+      <td style="text-align:right;white-space:nowrap">${f.filename.endsWith(".incomplete") ? "" : `<button data-mount="${esc(f.filename)}" data-mode="CDROM">CD</button> <button data-mount="${esc(f.filename)}" data-mode="Disk">Disk</button>`}</td></tr>`).join("");
+    $("mediaTable").querySelectorAll("[data-mount]").forEach(b => b.onclick = () => api("/api/media/mount", { json: { filename: b.dataset.mount, mode: b.dataset.mode } }).then(() => { toast("Mounted"); refreshMedia(); }).catch(e => toast(e.message, true)));
+    $("usbChanged").textContent = m.usbChangedByKvmEye ? "Mass storage was turned on by kvm-eye; Unmount puts the USB functions back." : "";
+    const u = m.upload;
+    if (u) {
+      $("uploadProgress").hidden = !u.running; $("uploadProgress").max = u.total || 1; $("uploadProgress").value = u.done;
+      $("uploadInfo").textContent = u.running ? `Uploading ${u.name}: ${(u.done / 1e6).toFixed(0)} / ${(u.total / 1e6).toFixed(0)} MB` : (u.error ? `Upload of ${u.name} failed: ${u.error}` : `Uploaded ${u.name}`);
+      if (u.running) setTimeout(refreshMedia, 1000);
+    }
+  } catch (e) { $("mediaInfo").textContent = e.message; }
+}
+refreshMedia(); setInterval(refreshMedia, 15000);
+$("unmountBtn").onclick = () => api("/api/media/unmount", { method: "POST" }).then(() => { toast("Unmounted"); refreshMedia(); }).catch(e => toast(e.message, true));
+$("mountUrlBtn").onclick = () => api("/api/media/mount", { json: { url: $("mountUrl").value.trim(), mode: "CDROM" } }).then(() => { toast("Mounted"); refreshMedia(); }).catch(e => toast(e.message, true));
+$("uploadPathBtn").onclick = () => api("/api/media/upload", { json: { path: $("uploadPath").value.trim() } }).then(() => { toast("Upload started"); setTimeout(refreshMedia, 800); }).catch(e => toast(e.message, true));
+$("uploadBtn").onclick = () => {
+  const f = $("uploadFile").files[0]; if (!f) return;
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/media/upload?name=" + encodeURIComponent(f.name));
+  $("uploadProgress").hidden = false;
+  xhr.upload.onprogress = (e) => { $("uploadProgress").max = e.total; $("uploadProgress").value = e.loaded; $("uploadInfo").textContent = `Sending to kvm-eye: ${(e.loaded / 1e6).toFixed(0)} / ${(e.total / 1e6).toFixed(0)} MB`; };
+  xhr.onload = () => { if (xhr.status < 300) { toast("Received, uploading to the JetKVM"); refreshMedia(); } else toast(xhr.responseText, true); };
+  xhr.send(f);
+};
+
+// USB functions.
+let usbState = null;
+function renderUsb(d) {
+  if (!d || JSON.stringify(d) === JSON.stringify(usbState)) return;
+  usbState = d;
+  $("usbBoxes").innerHTML = Object.entries(d).map(([k, v]) => `<label class="chip"><input type="checkbox" data-usb="${k}" ${v ? "checked" : ""}> ${k.replace(/_/g, " ")}</label>`).join("");
+}
+$("usbApply").onclick = () => {
+  const devices = {}; document.querySelectorAll("[data-usb]").forEach(c => devices[c.dataset.usb] = c.checked);
+  if (!confirm("Change the USB functions of the JetKVM?")) return;
+  rpc("setUsbDevices", { devices }).then(() => { toast("USB functions changed"); usbState = null; refreshStatus(); }).catch(e => toast(e.message, true));
+};
+
+// RPC console.
+["getVideoState", "getATXState", "getUsbDevices", "getUsbConfig", "getVirtualMediaState", "listStorageFiles", "getStorageSpace", "getKeyboardLayout",
+ "getKeyboardMacros", "getNetworkState", "getLocalVersion", "getDeviceCapabilities", "getJigglerState", "getEDID", "getOsServicesSettings",
+ "getWakeOnLanDevices", "setATXPowerAction", "setUsbDevices", "setJigglerState", "runKeyboardMacro", "reboot"].forEach(m => {
+  const o = document.createElement("option"); o.value = m; $("rpcMethods").appendChild(o);
+});
+$("rpcBtn").onclick = async () => {
+  let params; const t = $("rpcParams").value.trim();
+  try { params = t ? JSON.parse(t) : undefined; } catch (e) { toast("Parameters are not JSON", true); return; }
+  try { $("rpcOut").textContent = JSON.stringify(await rpc($("rpcMethod").value.trim(), params), null, 2); }
+  catch (e) { $("rpcOut").textContent = e.message; }
+};
+
+$("mcpCmd").textContent = `claude mcp add --transport http kvm-eye ${location.origin}/mcp` + (document.cookie.includes("kvm_eye") ? ` --header "Authorization: Bearer <token>"` : "");
+</script>
+</body>
+</html>

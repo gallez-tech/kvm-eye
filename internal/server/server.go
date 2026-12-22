@@ -1,0 +1,555 @@
+// Package server is the HTTP side of kvm-eye: web UI, MJPEG streams,
+// snapshots, a JSON API over the JetKVM, and the MCP endpoint.
+package server
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/gallez-tech/kvm-eye/internal/eye"
+	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
+	"github.com/gallez-tech/kvm-eye/internal/media"
+	"github.com/gallez-tech/kvm-eye/internal/vision"
+)
+
+//go:embed ui
+var uiFS embed.FS
+
+// Server holds the parts of kvm-eye.
+type Server struct {
+	Eye       *eye.Eye
+	Media     *media.Manager // nil without JetKVM
+	MCP       *mcp.Server
+	AuthToken string // optional; required on every request when set
+	Log       *slog.Logger
+	Version   string
+	KVMURL    string
+}
+
+// Handler returns the HTTP handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	ui, _ := fs.Sub(uiFS, "ui")
+	mux.Handle("GET /", http.FileServerFS(ui))
+
+	mux.HandleFunc("GET /api/status", s.status)
+	mux.HandleFunc("GET /snap/webcam.jpg", s.snap(func(r *http.Request) ([]byte, error) {
+		return s.Eye.Webcam(r.URL.Query().Get("overlay") != "0")
+	}))
+	mux.HandleFunc("GET /snap/screen.jpg", s.snap(func(*http.Request) ([]byte, error) { return s.Eye.Screen() }))
+	mux.HandleFunc("GET /snap/hdmi.jpg", s.snap(func(r *http.Request) ([]byte, error) {
+		if reg := r.URL.Query().Get("region"); reg != "" && s.Eye.KVM != nil {
+			return s.Eye.KVM.Screenshot(r.Context(), reg)
+		}
+		return s.Eye.HDMI(r.Context())
+	}))
+	mux.HandleFunc("GET /stream/webcam.mjpg", s.streamWebcam(false))
+	mux.HandleFunc("GET /stream/screen.mjpg", s.streamWebcam(true))
+	mux.HandleFunc("GET /stream/hdmi.mjpg", s.streamHDMI)
+
+	mux.HandleFunc("GET /api/compare", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, s.Eye.Compare(r.Context()))
+	})
+	mux.HandleFunc("POST /api/detect", func(w http.ResponseWriter, r *http.Request) {
+		s.Eye.Unpin()
+		q, err := s.Eye.Detect()
+		if err != nil {
+			httpErr(w, err, http.StatusUnprocessableEntity)
+			return
+		}
+		writeJSON(w, q)
+	})
+	mux.HandleFunc("POST /api/quad", s.setQuad)
+	mux.HandleFunc("DELETE /api/quad", func(w http.ResponseWriter, r *http.Request) {
+		s.Eye.Unpin()
+		writeJSON(w, map[string]string{"status": "automatic"})
+	})
+
+	// JetKVM: any method, input, power, media.
+	mux.HandleFunc("POST /api/rpc", s.kvm(s.rpc))
+	mux.HandleFunc("POST /api/input/keypress", s.kvm(s.keypress))
+	mux.HandleFunc("POST /api/input/{tool}", s.kvm(s.inputTool))
+	mux.HandleFunc("GET /api/media", s.kvm(func(w http.ResponseWriter, r *http.Request) {
+		st, err := s.Media.Status(r.Context())
+		if err != nil {
+			httpErr(w, err, http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, st)
+	}))
+	mux.HandleFunc("POST /api/media/upload", s.kvm(s.upload))
+	mux.HandleFunc("POST /api/media/mount", s.kvm(s.mount))
+	mux.HandleFunc("POST /api/media/unmount", s.kvm(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Media.Unmount(r.Context()); err != nil {
+			httpErr(w, err, http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]string{"status": "unmounted"})
+	}))
+
+	if s.MCP != nil {
+		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, nil)
+		for _, m := range []string{"GET", "POST", "DELETE"} {
+			mux.Handle(m+" /mcp", h)
+		}
+	}
+	return s.auth(logRequests(s.Log, mux))
+}
+
+func (s *Server) auth(next http.Handler) http.Handler {
+	if s.AuthToken == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if tok == "" {
+			tok = r.URL.Query().Get("token")
+			if tok != "" {
+				http.SetCookie(w, &http.Cookie{Name: "kvm_eye", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+			}
+		}
+		if tok == "" {
+			if c, err := r.Cookie("kvm_eye"); err == nil {
+				tok = c.Value
+			}
+		}
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.AuthToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="kvm-eye"`)
+			http.Error(w, "kvm-eye: open the page once with ?token=… or send Authorization: Bearer …", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) kvm(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Eye.KVM == nil {
+			httpErr(w, errors.New("no JetKVM configured"), http.StatusNotImplemented)
+			return
+		}
+		h(w, r)
+	}
+}
+
+type statusReply struct {
+	Version   string          `json:"version"`
+	Vision    bool            `json:"vision"`
+	KVMURL    string          `json:"kvmUrl,omitempty"`
+	KVM       map[string]any  `json:"kvm,omitempty"`
+	KVMError  string          `json:"kvmError,omitempty"`
+	Quad      vision.Quad     `json:"quad"`
+	QuadAge   float64         `json:"quadAgeSeconds"`
+	Pinned    bool            `json:"pinned"`
+	QuadError string          `json:"quadError,omitempty"`
+	Webcam    string          `json:"webcam"`
+	Extra     json.RawMessage `json:"extra,omitempty"`
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	rep := statusReply{Version: s.Version, Vision: vision.Available, KVMURL: s.KVMURL}
+	q, at, pinned, qerr := s.Eye.Quad()
+	rep.Quad, rep.Pinned, rep.QuadError = q, pinned, qerr
+	if !at.IsZero() {
+		rep.QuadAge = time.Since(at).Seconds()
+	}
+	rep.Webcam = "ok"
+	if s.Eye.Cam == nil {
+		rep.Webcam = "none"
+	} else if _, _, err := s.Eye.Cam.Frame(); err != nil {
+		rep.Webcam = err.Error()
+	}
+	if s.Eye.KVM != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		rep.KVM = map[string]any{}
+		for _, m := range []string{"getLocalVersion", "getVideoState", "getATXState", "getVirtualMediaState", "getUsbDevices", "getKeyboardLayout", "getKeyboardTargetSystem"} {
+			raw, err := s.Eye.KVM.Call(ctx, m, nil)
+			if err != nil {
+				if rep.KVMError == "" {
+					rep.KVMError = err.Error()
+				}
+				continue
+			}
+			rep.KVM[strings.TrimPrefix(m, "get")] = json.RawMessage(raw)
+		}
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) snap(get func(*http.Request) ([]byte, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		img, err := get(r)
+		if err != nil {
+			code := http.StatusServiceUnavailable
+			httpErr(w, err, code)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(img)
+	}
+}
+
+type mjpegWriter struct {
+	mw *multipart.Writer
+	fl http.Flusher
+}
+
+func newMJPEG(w http.ResponseWriter) *mjpegWriter {
+	mw := multipart.NewWriter(w)
+	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+mw.Boundary())
+	w.Header().Set("Cache-Control", "no-store")
+	fl, _ := w.(http.Flusher)
+	return &mjpegWriter{mw: mw, fl: fl}
+}
+
+func (m *mjpegWriter) write(img []byte) error {
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Type", "image/jpeg")
+	h.Set("Content-Length", strconv.Itoa(len(img)))
+	pw, err := m.mw.CreatePart(h)
+	if err != nil {
+		return err
+	}
+	if _, err := pw.Write(img); err != nil {
+		return err
+	}
+	if m.fl != nil {
+		m.fl.Flush()
+	}
+	return nil
+}
+
+// streamWebcam streams the webcam (overlay unless ?overlay=0) or the
+// straightened screen. ?fps= limits the rate (default 15, screen 8).
+func (s *Server) streamWebcam(screen bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Eye.Cam == nil {
+			httpErr(w, errors.New("no webcam"), http.StatusServiceUnavailable)
+			return
+		}
+		fps := 15.0
+		if screen {
+			fps = 8
+		}
+		if v, err := strconv.ParseFloat(r.URL.Query().Get("fps"), 64); err == nil && v > 0 && v <= 30 {
+			fps = v
+		}
+		overlay := r.URL.Query().Get("overlay") != "0"
+		out := newMJPEG(w)
+		var seq uint64
+		minGap := time.Duration(float64(time.Second) / fps)
+		last := time.Time{}
+		for {
+			frame, n, err := s.Eye.Cam.Next(r.Context(), seq)
+			if err != nil {
+				return
+			}
+			seq = n
+			if time.Since(last) < minGap {
+				continue
+			}
+			last = time.Now()
+			img := frame
+			switch {
+			case screen:
+				img, err = s.Eye.ScreenFrom(frame)
+			case overlay:
+				q, _, _, _ := s.Eye.Quad()
+				img, err = vision.Overlay(frame, q, 80)
+			}
+			if err != nil {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(time.Second):
+				}
+				continue
+			}
+			if out.write(img) != nil {
+				return
+			}
+		}
+	}
+}
+
+// streamHDMI polls the JetKVM screenshot (default 3 fps, ?fps= up to 8).
+func (s *Server) streamHDMI(w http.ResponseWriter, r *http.Request) {
+	if s.Eye.KVM == nil {
+		httpErr(w, errors.New("no JetKVM"), http.StatusServiceUnavailable)
+		return
+	}
+	fps := 3.0
+	if v, err := strconv.ParseFloat(r.URL.Query().Get("fps"), 64); err == nil && v > 0 && v <= 8 {
+		fps = v
+	}
+	out := newMJPEG(w)
+	t := time.NewTicker(time.Duration(float64(time.Second) / fps))
+	defer t.Stop()
+	for {
+		if img, err := s.Eye.HDMI(r.Context()); err == nil {
+			if out.write(img) != nil {
+				return
+			}
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (s *Server) setQuad(w http.ResponseWriter, r *http.Request) {
+	var a struct {
+		Points [][]float64 `json:"points"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil || len(a.Points) != 4 {
+		httpErr(w, errors.New("send {\"points\": [[x,y],[x,y],[x,y],[x,y]]} in webcam pixels"), http.StatusBadRequest)
+		return
+	}
+	var p [4]vision.Point
+	for i, xy := range a.Points {
+		if len(xy) != 2 {
+			httpErr(w, fmt.Errorf("point %d needs x and y", i), http.StatusBadRequest)
+			return
+		}
+		p[i] = vision.Point{X: xy[0], Y: xy[1]}
+	}
+	// Order the corners like the detector does.
+	p = orderPoints(p)
+	s.Eye.Pin(p)
+	writeJSON(w, map[string]any{"status": "pinned", "points": p})
+}
+
+func orderPoints(p [4]vision.Point) [4]vision.Point {
+	var o [4]vision.Point
+	best := func(f func(vision.Point) float64, max bool) vision.Point {
+		b := p[0]
+		for _, q := range p[1:] {
+			if (max && f(q) > f(b)) || (!max && f(q) < f(b)) {
+				b = q
+			}
+		}
+		return b
+	}
+	sum := func(a vision.Point) float64 { return a.X + a.Y }
+	dif := func(a vision.Point) float64 { return a.Y - a.X }
+	o[0], o[2] = best(sum, false), best(sum, true)
+	o[1], o[3] = best(dif, false), best(dif, true)
+	return o
+}
+
+func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
+	var a struct {
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil || a.Method == "" {
+		httpErr(w, errors.New(`send {"method": "...", "params": {...}}`), http.StatusBadRequest)
+		return
+	}
+	var params any
+	if len(a.Params) > 0 && string(a.Params) != "null" && string(a.Params) != "{}" {
+		params = a.Params
+	}
+	res, err := s.Eye.KVM.Call(r.Context(), a.Method, params)
+	if err != nil {
+		var re *jetkvm.RPCError
+		if errors.As(err, &re) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": re})
+			return
+		}
+		httpErr(w, err, http.StatusBadGateway)
+		return
+	}
+	if len(res) == 0 {
+		res = []byte("null")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"result":`))
+	_, _ = w.Write(res)
+	_, _ = w.Write([]byte(`}`))
+}
+
+func (s *Server) keypress(w http.ResponseWriter, r *http.Request) {
+	var a struct {
+		Key   int  `json:"key"`
+		Press bool `json:"press"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil || a.Key <= 0 || a.Key > 255 {
+		httpErr(w, errors.New(`send {"key": <HID usage>, "press": true|false}`), http.StatusBadRequest)
+		return
+	}
+	if _, err := s.Eye.KVM.Call(r.Context(), "keypressReport", map[string]any{"key": a.Key, "press": a.Press}); err != nil {
+		httpErr(w, err, http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// inputTool relays to a JetKVM MCP tool: type_text, press_key, click,
+// move_mouse, scroll, drag, power, paste_text.
+func (s *Server) inputTool(w http.ResponseWriter, r *http.Request) {
+	tool := r.PathValue("tool")
+	switch tool {
+	case "type_text", "press_key", "click", "move_mouse", "scroll", "drag", "power", "paste_text":
+	default:
+		httpErr(w, fmt.Errorf("unknown input tool %q", tool), http.StatusNotFound)
+		return
+	}
+	var args map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+		httpErr(w, err, http.StatusBadRequest)
+		return
+	}
+	res, err := s.Eye.KVM.MCPCall(r.Context(), tool, args)
+	if err != nil {
+		httpErr(w, err, http.StatusBadGateway)
+		return
+	}
+	// Drop images from the reply: the UI refreshes its own streams.
+	type item struct {
+		Type string `json:"type"`
+		Text string `json:"text,omitempty"`
+	}
+	out := struct {
+		IsError bool   `json:"isError"`
+		Content []item `json:"content"`
+	}{IsError: res.IsError}
+	for _, c := range res.Content {
+		if c.Type == "text" {
+			out.Content = append(out.Content, item{Type: "text", Text: c.Text})
+		}
+	}
+	if res.IsError {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(out)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// upload takes the raw body (?name=) or a host path ({"path": ...}) and
+// uploads it to the JetKVM in the background. Progress is in GET /api/media.
+func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		var a struct{ Path, Name string }
+		if err := json.NewDecoder(r.Body).Decode(&a); err != nil || a.Path == "" {
+			httpErr(w, errors.New(`send {"path": "/abs/path.iso", "name": "optional.iso"}`), http.StatusBadRequest)
+			return
+		}
+		if a.Name == "" {
+			a.Name = filepath.Base(a.Path)
+		}
+		if _, err := os.Stat(a.Path); err != nil {
+			httpErr(w, err, http.StatusBadRequest)
+			return
+		}
+		go func() {
+			if err := s.Media.UploadFile(context.Background(), a.Path, a.Name); err != nil {
+				s.Log.Warn("upload failed", "name", a.Name, "err", err)
+			}
+		}()
+		writeJSON(w, map[string]string{"status": "started", "name": a.Name})
+		return
+	}
+	name := filepath.Base(r.URL.Query().Get("name"))
+	if name == "" || name == "." || name == "/" {
+		httpErr(w, errors.New("?name= is required"), http.StatusBadRequest)
+		return
+	}
+	tmp, err := os.CreateTemp("", "kvm-eye-upload-*")
+	if err != nil {
+		httpErr(w, err, http.StatusInternalServerError)
+		return
+	}
+	n, err := io.Copy(tmp, r.Body)
+	if err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		httpErr(w, err, http.StatusBadRequest)
+		return
+	}
+	go func() {
+		defer os.Remove(tmp.Name())
+		defer tmp.Close()
+		if err := s.Media.UploadReader(context.Background(), tmp, n, name); err != nil {
+			s.Log.Warn("upload failed", "name", name, "err", err)
+		}
+	}()
+	writeJSON(w, map[string]any{"status": "started", "name": name, "size": n})
+}
+
+func (s *Server) mount(w http.ResponseWriter, r *http.Request) {
+	var a struct{ Filename, URL, Mode string }
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+		httpErr(w, err, http.StatusBadRequest)
+		return
+	}
+	if err := s.Media.Mount(r.Context(), a.Filename, a.URL, a.Mode); err != nil {
+		httpErr(w, err, http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]string{"status": "mounted"})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func httpErr(w http.ResponseWriter, err error, code int) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusRecorder) WriteHeader(c int) { s.code = c; s.ResponseWriter.WriteHeader(c) }
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func logRequests(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, code: 200}
+		next.ServeHTTP(rec, r)
+		if strings.HasPrefix(r.URL.Path, "/stream/") || r.URL.Path == "/api/status" {
+			return
+		}
+		log.Debug("http", "method", r.Method, "path", r.URL.Path, "code", rec.code, "dur", time.Since(start).Round(time.Millisecond))
+	})
+}

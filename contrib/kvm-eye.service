@@ -1,0 +1,24 @@
+# /etc/systemd/system/kvm-eye.service
+# Adjust User, the JetKVM address and the listen address, then:
+#   systemctl daemon-reload && systemctl enable --now kvm-eye
+[Unit]
+Description=kvm-eye (JetKVM + webcam screen view and MCP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kvm-eye
+SupplementaryGroups=video
+Environment=KVM_EYE_JETKVM=192.168.1.50
+Environment=KVM_EYE_LISTEN=127.0.0.1:8090
+# Environment=KVM_EYE_AUTH_FILE=/home/kvm-eye/.config/kvm-eye/web.token
+ExecStart=/usr/local/bin/kvm-eye serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=multi-user.target
