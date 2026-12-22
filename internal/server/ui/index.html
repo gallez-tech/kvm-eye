@@ -52,6 +52,24 @@ progress { width: 100%; }
 #toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; max-width: 90vw; z-index: 10; }
 #toast.show { opacity: .95; }
 code { font-family: ui-monospace, monospace; font-size: 12px; }
+#activity { display: grid; gap: 8px; }
+#actList { max-height: 320px; overflow: auto; display: grid; gap: 4px; }
+.act { display: grid; grid-template-columns: auto auto 1fr auto; gap: 8px; align-items: start; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--line); font-size: 12.5px; }
+.act.err { border-color: var(--bad); }
+.act.new { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--accent) 25%, transparent); } to { background: transparent; } }
+.act .t { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.act .who { font-size: 11px; border-radius: 4px; padding: 0 6px; background: var(--chip); white-space: nowrap; }
+.act .who.mcp { background: var(--accent); color: #fff; }
+.act .what { min-width: 0; overflow-wrap: anywhere; }
+.act .what b { font-weight: 600; }
+.act .what .r { color: var(--muted); display: block; }
+.act img { width: 96px; border-radius: 4px; cursor: zoom-in; display: block; }
+#agentBanner { display: none; background: var(--accent); color: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 600; }
+#agentBanner.on { display: block; }
+#lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; place-items: center; z-index: 20; cursor: zoom-out; }
+#lightbox.on { display: grid; }
+#lightbox img { max-width: 95vw; max-height: 90vh; border-radius: 6px; }
 </style>
 </head>
 <body>
@@ -63,6 +81,12 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 </header>
 <main>
   <div class="panel" id="compare"><b>Comparison</b><span id="cmpSummary" class="muted">…</span><span class="score" id="cmpScore"></span></div>
+
+  <div class="panel" id="activity">
+    <h2>Agent activity <small>MCP tool calls and actions from this page, live. Watching here does not take the JetKVM web session.</small></h2>
+    <div id="agentBanner"></div>
+    <div id="actList"><span class="muted">No action yet.</span></div>
+  </div>
 
   <div class="views">
     <div class="panel">
@@ -179,6 +203,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
   </div>
 </main>
 <div id="toast"></div>
+<div id="lightbox"><img alt=""></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -383,6 +408,44 @@ $("rpcBtn").onclick = async () => {
 };
 
 $("mcpCmd").textContent = `claude mcp add --transport http kvm-eye ${location.origin}/mcp` + (document.cookie.includes("kvm_eye") ? ` --header "Authorization: Bearer <token>"` : "");
+
+// Live activity (Server-Sent Events).
+const actList = $("actList");
+let actCount = 0, bannerTimer = null;
+function argText(a) {
+  if (a === undefined || a === null) return "";
+  if (typeof a === "string") return a;
+  return Object.entries(a).map(([k, v]) => `${k}=${typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v)}`).join(" ");
+}
+function addAct(ev, fresh) {
+  if (actCount === 0) actList.innerHTML = "";
+  actCount++;
+  const d = document.createElement("div");
+  d.className = "act" + (ev.error ? " err" : "") + (fresh ? " new" : "");
+  const t = new Date(ev.time).toLocaleTimeString();
+  const who = ev.source === "mcp" ? (ev.client || "agent") : "web";
+  d.innerHTML = `<span class="t">${t}</span><span class="who ${ev.source}">${esc(who)}</span>
+    <span class="what"><b>${esc(ev.tool)}</b> ${esc(argText(ev.args)).slice(0, 300)}
+    ${ev.result ? `<span class="r">${ev.error ? "⚠ " : ""}${esc(ev.result.replace(/\s+/g, " ")).slice(0, 200)}</span>` : ""}</span>
+    ${ev.hasImage ? `<img loading="lazy" src="/api/activity/${ev.id}" alt="">` : "<span></span>"}`;
+  const img = d.querySelector("img");
+  if (img) img.onclick = () => { $("lightbox").querySelector("img").src = img.src; $("lightbox").classList.add("on"); };
+  actList.prepend(d);
+  while (actList.children.length > 150) actList.lastChild.remove();
+  if (fresh && ev.source === "mcp") {
+    const b = $("agentBanner");
+    b.textContent = `Agent ${ev.client ? "(" + ev.client + ") " : ""}is working: ${ev.tool} ${argText(ev.args).slice(0, 80)}`;
+    b.classList.add("on");
+    clearTimeout(bannerTimer); bannerTimer = setTimeout(() => b.classList.remove("on"), 10000);
+  }
+}
+$("lightbox").onclick = () => $("lightbox").classList.remove("on");
+api("/api/activity").then(list => list.forEach(ev => addAct(ev, false))).catch(() => {});
+(function sse() {
+  const es = new EventSource("/api/activity/stream");
+  es.onmessage = (m) => { try { addAct(JSON.parse(m.data), true); } catch (e) {} };
+  es.onerror = () => { es.close(); setTimeout(sse, 3000); };
+})();
 </script>
 </body>
 </html>

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/gallez-tech/kvm-eye/internal/activity"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
@@ -36,6 +38,7 @@ var uiFS embed.FS
 type Server struct {
 	Eye       *eye.Eye
 	Media     *media.Manager // nil without JetKVM
+	Activity  *activity.Log
 	MCP       *mcp.Server
 	AuthToken string // optional; required on every request when set
 	Log       *slog.Logger
@@ -83,9 +86,26 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	// JetKVM: any method, input, power, media.
-	mux.HandleFunc("POST /api/rpc", s.kvm(s.rpc))
+	mux.HandleFunc("POST /api/rpc", s.kvm(s.logged("rpc", s.rpc)))
 	mux.HandleFunc("POST /api/input/keypress", s.kvm(s.keypress))
-	mux.HandleFunc("POST /api/input/{tool}", s.kvm(s.inputTool))
+	mux.HandleFunc("POST /api/input/{tool}", s.kvm(s.logged("", s.inputTool)))
+
+	// Live activity of agents and users.
+	mux.HandleFunc("GET /api/activity", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, s.Activity.Recent(100))
+	})
+	mux.HandleFunc("GET /api/activity/stream", s.activityStream)
+	mux.HandleFunc("GET /api/activity/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(strings.TrimSuffix(r.PathValue("id"), ".jpg"), 10, 64)
+		img := s.Activity.Image(id)
+		if img == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", http.DetectContentType(img))
+		w.Header().Set("Cache-Control", "max-age=3600")
+		_, _ = w.Write(img)
+	})
 	mux.HandleFunc("GET /api/media", s.kvm(func(w http.ResponseWriter, r *http.Request) {
 		st, err := s.Media.Status(r.Context())
 		if err != nil {
@@ -94,15 +114,15 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, st)
 	}))
-	mux.HandleFunc("POST /api/media/upload", s.kvm(s.upload))
-	mux.HandleFunc("POST /api/media/mount", s.kvm(s.mount))
-	mux.HandleFunc("POST /api/media/unmount", s.kvm(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/media/upload", s.kvm(s.logged("media_upload", s.upload)))
+	mux.HandleFunc("POST /api/media/mount", s.kvm(s.logged("media_mount", s.mount)))
+	mux.HandleFunc("POST /api/media/unmount", s.kvm(s.logged("media_unmount", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Media.Unmount(r.Context()); err != nil {
 			httpErr(w, err, http.StatusBadGateway)
 			return
 		}
 		writeJSON(w, map[string]string{"status": "unmounted"})
-	}))
+	})))
 
 	if s.MCP != nil {
 		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.MCP }, nil)
@@ -111,6 +131,76 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 	return s.auth(logRequests(s.Log, mux))
+}
+
+// logged records a web request in the activity log (tool name, JSON body,
+// status). tool "" takes the {tool} path value.
+func (s *Server) logged(tool string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := tool
+		if name == "" {
+			name = r.PathValue("tool")
+		}
+		var body []byte
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			body, _ = io.ReadAll(io.LimitReader(r.Body, 64<<10))
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		} else if q := r.URL.RawQuery; q != "" {
+			body, _ = json.Marshal(q)
+		}
+		start := time.Now()
+		rec := &bodyRecorder{statusRecorder: statusRecorder{ResponseWriter: w, code: 200}}
+		h(rec, r)
+		ev := activity.Event{Source: "web", Client: r.RemoteAddr, Tool: name, Error: rec.code >= 400,
+			Duration: float64(time.Since(start).Microseconds()) / 1000}
+		if json.Valid(body) {
+			ev.Args = body
+		}
+		if rec.code >= 400 {
+			ev.Result = strings.TrimSpace(rec.buf.String())
+		}
+		s.Activity.Add(ev, nil)
+	}
+}
+
+type bodyRecorder struct {
+	statusRecorder
+	buf bytes.Buffer
+}
+
+func (b *bodyRecorder) Write(p []byte) (int, error) {
+	if b.buf.Len() < 2048 {
+		b.buf.Write(p)
+	}
+	return b.ResponseWriter.Write(p)
+}
+
+func (s *Server) activityStream(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	ch, cancel := s.Activity.Subscribe()
+	defer cancel()
+	_, _ = io.WriteString(w, ": ok\n\n")
+	fl.Flush()
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ping.C:
+			_, _ = io.WriteString(w, ": ping\n\n")
+		case ev := <-ch:
+			b, _ := json.Marshal(ev)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		}
+		fl.Flush()
+	}
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {

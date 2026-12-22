@@ -19,6 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/gallez-tech/kvm-eye/internal/activity"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/mcpserver"
@@ -128,6 +129,7 @@ func main() {
 		}
 	}
 	e := eye.New(cam, kvm, eye.Options{Model: model, MinConf: c.minConf}, log)
+	act := activity.New(300, 60)
 	var mm *media.Manager
 	if kvm != nil {
 		mm = &media.Manager{KVM: kvm}
@@ -138,7 +140,7 @@ func main() {
 		os.Exit(snapshot(ctx, fs.Args(), e))
 	case "mcp":
 		go e.Run(ctx)
-		s := mcpserver.New(ctx, e, mm, log)
+		s := mcpserver.New(ctx, e, mm, act, log)
 		if err := s.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("mcp", "err", err)
 			os.Exit(1)
@@ -154,7 +156,7 @@ func main() {
 			}
 			auth = strings.TrimSpace(string(b))
 		}
-		srv := &server.Server{Eye: e, Media: mm, MCP: mcpserver.New(ctx, e, mm, log), AuthToken: auth,
+		srv := &server.Server{Eye: e, Media: mm, Activity: act, MCP: mcpserver.New(ctx, e, mm, act, log), AuthToken: auth,
 			Log: log, Version: version}
 		if kvm != nil {
 			srv.KVMURL = kvm.BaseURL

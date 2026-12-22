@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/gallez-tech/kvm-eye/internal/activity"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
@@ -27,7 +28,7 @@ var Version = "dev"
 
 // New builds the MCP server. JetKVM tools are listed once at start; when the
 // JetKVM is unreachable they are left out.
-func New(ctx context.Context, e *eye.Eye, m *media.Manager, log *slog.Logger) *mcp.Server {
+func New(ctx context.Context, e *eye.Eye, m *media.Manager, act *activity.Log, log *slog.Logger) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "kvm-eye", Version: Version}, &mcp.ServerOptions{
 		Instructions: "kvm-eye sees a computer through a JetKVM (HDMI capture, keyboard, mouse, virtual media) " +
 			"and a webcam pointed at its built-in screen. Use hdmi_screenshot first; when it reports no HDMI " +
@@ -39,7 +40,7 @@ func New(ctx context.Context, e *eye.Eye, m *media.Manager, log *slog.Logger) *m
 			schema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
 		s.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema},
-			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			record(act, name, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				var args json.RawMessage
 				if req.Params != nil {
 					args = req.Params.Arguments
@@ -49,7 +50,7 @@ func New(ctx context.Context, e *eye.Eye, m *media.Manager, log *slog.Logger) *m
 					return errResult(err), nil
 				}
 				return res, nil
-			})
+			}))
 	}
 	obj := func(props map[string]any, required ...string) map[string]any {
 		m := map[string]any{"type": "object", "properties": props}
@@ -263,7 +264,7 @@ func New(ctx context.Context, e *eye.Eye, m *media.Manager, log *slog.Logger) *m
 				}
 			}
 			s.AddTool(&mcp.Tool{Name: "kvm_" + name, Description: "[JetKVM] " + t.Description, InputSchema: schema},
-				func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				record(act, "kvm_"+name, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 					var args any = map[string]any{}
 					if req.Params != nil && len(req.Params.Arguments) > 0 {
 						_ = json.Unmarshal(req.Params.Arguments, &args)
@@ -273,7 +274,7 @@ func New(ctx context.Context, e *eye.Eye, m *media.Manager, log *slog.Logger) *m
 						return errResult(err), nil
 					}
 					return convert(r), nil
-				})
+				}))
 		}
 	}
 	return s
@@ -295,6 +296,47 @@ func convert(r *jetkvm.MCPResult) *mcp.CallToolResult {
 		out.Content = []mcp.Content{&mcp.TextContent{Text: "ok"}}
 	}
 	return out
+}
+
+// record logs each tool call (name, arguments, first text, first picture)
+// in the activity log, so a person can follow the agent live.
+func record(act *activity.Log, name string, h mcp.ToolHandler) mcp.ToolHandler {
+	if act == nil {
+		return h
+	}
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		start := time.Now()
+		res, err := h(ctx, req)
+		ev := activity.Event{Source: "mcp", Tool: name, Duration: float64(time.Since(start).Microseconds()) / 1000}
+		if req.Params != nil {
+			ev.Args = req.Params.Arguments
+		}
+		if req.Session != nil {
+			if ip := req.Session.InitializeParams(); ip != nil && ip.ClientInfo != nil {
+				ev.Client = ip.ClientInfo.Name
+			}
+		}
+		var img []byte
+		if err != nil {
+			ev.Error, ev.Result = true, err.Error()
+		} else if res != nil {
+			ev.Error = res.IsError
+			for _, c := range res.Content {
+				switch v := c.(type) {
+				case *mcp.TextContent:
+					if ev.Result == "" {
+						ev.Result = v.Text
+					}
+				case *mcp.ImageContent:
+					if img == nil {
+						img = v.Data
+					}
+				}
+			}
+		}
+		act.Add(ev, img)
+		return res, err
+	}
 }
 
 func textResult(t string) *mcp.CallToolResult {

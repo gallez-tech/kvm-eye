@@ -26,6 +26,12 @@ computer shows.
 - **Comparison**: multi-scale correlation of grey levels and edge maps
   between the HDMI capture and the straightened webcam view: `same`,
   `similar` or `different`, with a plain-language summary.
+- **Agent activity**: every MCP tool call (client name, arguments, result,
+  the screenshot it returned) and every action sent from the page, live in
+  the web UI (Server-Sent Events). The JetKVM web UI accepts one WebRTC
+  session at a time ("Another Active Session Detected"); kvm-eye only uses the
+  JetKVM HTTP API, so a person can watch the agent work in kvm-eye, or in the
+  JetKVM web UI, without taking the session from anyone.
 - **Webcam** capture in pure Go (V4L2 through
   [go4vl](https://github.com/vladimirvivien/go4vl), MJPEG passthrough).
 
@@ -119,6 +125,7 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 | `POST /api/rpc` | `{"method": "...", "params": {...}}` relayed to the JetKVM. |
 | `POST /api/input/keypress` | `{"key": <HID usage>, "press": true}`. |
 | `POST /api/input/{type_text,press_key,click,move_mouse,scroll,drag,power,paste_text}` | Relayed to the JetKVM MCP tool of that name. |
+| `GET /api/activity`, `GET /api/activity/stream` (SSE), `GET /api/activity/{id}` (picture) | Activity log. |
 | `GET /api/media`, `POST /api/media/{upload,mount,unmount}` | Virtual media. Upload takes the raw body with `?name=`, or `{"path": ...}` for a file on the kvm-eye host. |
 
 ## How the screen is found
