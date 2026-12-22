@@ -20,8 +20,9 @@ type Comparison struct {
 }
 
 type ComparisonResult struct {
-	Report       Comparison
-	HDMI, Screen []byte
+	Report               Comparison
+	HDMI, Screen, Webcam []byte
+	HDMIAt, CameraAt     time.Time
 }
 
 func (e *Eye) Compare(ctx context.Context) Comparison             { return e.compare(ctx, false).Report }
@@ -29,14 +30,14 @@ func (e *Eye) CompareImages(ctx context.Context) ComparisonResult { return e.com
 
 func (e *Eye) compare(ctx context.Context, images bool) ComparisonResult {
 	c := Comparison{At: time.Now()}
-	hdmi, herr := e.HDMI(ctx)
+	hdmi, hdmiAt, herr := e.HDMIFrame(ctx)
 	if herr != nil {
 		c.HDMIError = herr.Error()
 		hdmi = nil
 	} else {
 		c.HDMISignal = true
 	}
-	frame, q, serr := e.screenInput()
+	frame, cameraAt, q, serr := e.screenInput()
 	var screen []byte
 	if serr == nil {
 		quality := 0
@@ -45,10 +46,12 @@ func (e *Eye) compare(ctx context.Context, images bool) ComparisonResult {
 		}
 		screen, c.Similarity, serr = vision.WarpCompare(frame, hdmi, q, e.opts.OutWidth, e.opts.OutHeight, quality)
 	}
+	result := ComparisonResult{HDMI: hdmi, Screen: screen, Webcam: frame, HDMIAt: hdmiAt, CameraAt: cameraAt}
 	if errors.Is(serr, vision.ErrComparison) {
 		c.ScreenFound = true
 		c.Summary = serr.Error()
-		return ComparisonResult{Report: c, HDMI: hdmi, Screen: screen}
+		result.Report = c
+		return result
 	}
 	if serr != nil {
 		c.ScreenError = serr.Error()
@@ -71,5 +74,6 @@ func (e *Eye) compare(ctx context.Context, images bool) ComparisonResult {
 	default:
 		c.Summary = "No HDMI picture and no screen in the webcam picture."
 	}
-	return ComparisonResult{Report: c, HDMI: hdmi, Screen: screen}
+	result.Report = c
+	return result
 }

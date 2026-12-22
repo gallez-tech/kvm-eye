@@ -218,21 +218,24 @@ func (e *Eye) Webcam(overlay bool) ([]byte, error) {
 	return vision.Overlay(frame, q, e.opts.JPEGQuality)
 }
 
-func (e *Eye) screenInput() ([]byte, vision.Quad, error) {
+func (e *Eye) screenInput() ([]byte, time.Time, vision.Quad, error) {
 	if e.Cam == nil {
-		return nil, vision.Quad{}, errors.New("no webcam")
+		return nil, time.Time{}, vision.Quad{}, errors.New("no webcam")
 	}
-	frame, _, err := e.Cam.Frame()
+	frame, at, err := e.Cam.Frame()
+	if err != nil {
+		return nil, at, vision.Quad{}, err
+	}
 	q, _, _, _ := e.Quad()
-	if err == nil && !q.Found {
+	if !q.Found {
 		err = errors.New("screen not found in the webcam picture yet")
 	}
-	return frame, q, err
+	return frame, at, q, err
 }
 
 // Screen returns the straightened screen from the webcam.
 func (e *Eye) Screen() ([]byte, error) {
-	frame, q, err := e.screenInput()
+	frame, _, q, err := e.screenInput()
 	if err != nil {
 		return nil, err
 	}

@@ -19,15 +19,16 @@ type ScreenshotSource interface {
 }
 
 type screenshotCache struct {
-	source   ScreenshotSource
-	mu       sync.Mutex
-	at       time.Time
-	img      []byte
-	err      error
-	fetching chan struct{}
+	source         ScreenshotSource
+	mu             sync.Mutex
+	at, capturedAt time.Time
+	img            []byte
+	err            error
+	fetching       chan struct{}
 }
 
-func (e *Eye) HasVideo() bool { return e.hdmi.source != nil }
+func (e *Eye) VideoSource() ScreenshotSource { return e.hdmi.source }
+func (e *Eye) HasVideo() bool                { return e.hdmi.source != nil }
 func (e *Eye) Screenshot(ctx context.Context, region string) ([]byte, error) {
 	if region == "" || !e.HasVideo() {
 		return e.HDMI(ctx)
@@ -37,17 +38,22 @@ func (e *Eye) Screenshot(ctx context.Context, region string) ([]byte, error) {
 
 // HDMI shares a single bounded fetch. Each caller may leave independently.
 func (e *Eye) HDMI(ctx context.Context) ([]byte, error) {
+	img, _, err := e.HDMIFrame(ctx)
+	return img, err
+}
+
+func (e *Eye) HDMIFrame(ctx context.Context) ([]byte, time.Time, error) {
 	c := &e.hdmi
 	if c.source == nil {
-		return nil, errors.New("no KVM video source")
+		return nil, time.Time{}, errors.New("no KVM video source")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	c.mu.Lock()
 	if time.Since(c.at) < 400*time.Millisecond {
 		defer c.mu.Unlock()
-		return c.img, c.err
+		return c.img, c.capturedAt, c.err
 	}
 	if c.fetching == nil {
 		c.fetching = make(chan struct{})
@@ -57,24 +63,34 @@ func (e *Eye) HDMI(ctx context.Context) ([]byte, error) {
 	c.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, time.Time{}, ctx.Err()
 	case <-done:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.img, c.err
+		return c.img, c.capturedAt, c.err
 	}
 }
 
 func (c *screenshotCache) fetch(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	img, err := c.source.Screenshot(ctx, "")
+	// A request already in flight at the time of an action cannot verify it.
+	capturedAt := time.Now()
+	var img []byte
+	var err error
+	if feed, ok := c.source.(FrameSource); ok {
+		if _, _, err = feed.Next(ctx, 0); err == nil {
+			img, capturedAt, err = feed.Frame()
+		}
+	} else {
+		img, err = c.source.Screenshot(ctx, "")
+	}
 	if err == nil && len(img) == 0 {
 		err = errors.New("empty HDMI screenshot")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.img, c.err, c.at = img, err, time.Now()
+	c.img, c.err, c.at, c.capturedAt = img, err, time.Now(), capturedAt
 	close(c.fetching)
 	c.fetching = nil
 }
