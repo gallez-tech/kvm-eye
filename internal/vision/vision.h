@@ -33,7 +33,8 @@ void kve_detect(const unsigned char* jpg, int len, const char* model, float conf
 void kve_locate(const unsigned char* scene, int slen, const unsigned char* ref, int rlen, kve_quad* out);
 
 // Warp the quad of a JPEG into a w x h JPEG.
-void kve_warp(const unsigned char* jpg, int len, const float* pts, int w, int h, int quality, kve_buf* out);
+void kve_warp(const unsigned char* jpg, int len, const float* pts, int w, int h, int quality, kve_buf* out,
+              const unsigned char* ref, int rlen, float* ncc, float* edge, char* err);
 
 // Draw the quad (and yolo box) over a JPEG, for display.
 void kve_overlay(const unsigned char* jpg, int len, const kve_quad* q, int quality, kve_buf* out);

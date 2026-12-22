@@ -1,3 +1,5 @@
+//go:build cgo && !nocv
+
 // OpenCV helpers for kvm-eye: screen detection (contours, brightness, YOLO),
 // feature matching against a reference frame, perspective warp, comparison.
 // Built against OpenCV 5 (modules core, imgproc, imgcodecs, dnn, features, geometry).
@@ -540,8 +542,43 @@ void kve_locate(const unsigned char* scene, int slen, const unsigned char* ref, 
 	}
 }
 
-void kve_warp(const unsigned char* jpg, int len, const float* pts, int w, int h, int quality, kve_buf* out) {
+static void compare_gray(cv::Mat A, cv::Mat B, float* ncc, float* edge, char* err) {
+	if (A.empty() || B.empty()) {
+		set_err(err, "cannot decode image");
+		return;
+	}
+	cv::Size sz(320, 180);
+	cv::resize(A, A, sz, 0, 0, cv::INTER_AREA);
+	cv::resize(B, B, sz, 0, 0, cv::INTER_AREA);
+	cv::equalizeHist(A, A);
+	cv::equalizeHist(B, B);
+	cv::Mat ea, eb;
+	cv::Canny(A, ea, 50, 150);
+	cv::Canny(B, eb, 50, 150);
+	cv::GaussianBlur(ea, ea, cv::Size(15, 15), 0);
+	cv::GaussianBlur(eb, eb, cv::Size(15, 15), 0);
+	// The two framings differ a little (bezel in the quad, cropped edge):
+	// search one image, shrunk from 100% to 76%, inside the other, both ways.
+	auto best = [](const cv::Mat& big, const cv::Mat& small) {
+		double m = -1;
+		for (double sc = 1.0; sc >= 0.76; sc -= 0.04) {
+			cv::Mat t, res;
+			cv::resize(small, t, cv::Size(), sc, sc, cv::INTER_AREA);
+			cv::matchTemplate(big, t, res, cv::TM_CCOEFF_NORMED);
+			double mx;
+			cv::minMaxLoc(res, nullptr, &mx);
+			m = std::max(m, mx);
+		}
+		return m;
+	};
+	*ncc = (float)std::max(best(A, B), best(B, A));
+	*edge = (float)std::max(best(ea, eb), best(eb, ea));
+}
+
+void kve_warp(const unsigned char* jpg, int len, const float* pts, int w, int h, int quality, kve_buf* out,
+              const unsigned char* ref, int rlen, float* ncc, float* edge, char* err) {
 	std::memset(out, 0, sizeof(*out));
+	char* failure = out->err;
 	try {
 		cv::Mat img = decode(jpg, len);
 		if (img.empty()) {
@@ -552,9 +589,15 @@ void kve_warp(const unsigned char* jpg, int len, const float* pts, int w, int h,
 		for (int i = 0; i < 4; i++) src[i] = cv::Point2f(pts[2 * i], pts[2 * i + 1]);
 		cv::Mat M = cv::getPerspectiveTransform(src, dst), warped;
 		cv::warpPerspective(img, warped, M, cv::Size(w, h), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
-		encode(warped, quality, out);
+		if (quality > 0 && !encode(warped, quality, out)) return;
+		if (ref) {
+			failure = err;
+			cv::Mat gray;
+			cv::cvtColor(warped, gray, cv::COLOR_BGR2GRAY);
+			compare_gray(decode(ref, rlen, cv::IMREAD_GRAYSCALE), gray, ncc, edge, err);
+		}
 	} catch (const cv::Exception& e) {
-		set_err(out->err, e.what());
+		set_err(failure, e.what());
 	}
 }
 
@@ -594,36 +637,7 @@ void kve_compare(const unsigned char* a, int alen, const unsigned char* b, int b
 	err[0] = 0;
 	try {
 		cv::Mat A = decode(a, alen, cv::IMREAD_GRAYSCALE), B = decode(b, blen, cv::IMREAD_GRAYSCALE);
-		if (A.empty() || B.empty()) {
-			set_err(err, "cannot decode image");
-			return;
-		}
-		cv::Size sz(320, 180);
-		cv::resize(A, A, sz, 0, 0, cv::INTER_AREA);
-		cv::resize(B, B, sz, 0, 0, cv::INTER_AREA);
-		cv::equalizeHist(A, A);
-		cv::equalizeHist(B, B);
-		cv::Mat ea, eb;
-		cv::Canny(A, ea, 50, 150);
-		cv::Canny(B, eb, 50, 150);
-		cv::GaussianBlur(ea, ea, cv::Size(15, 15), 0);
-		cv::GaussianBlur(eb, eb, cv::Size(15, 15), 0);
-		// The two framings differ a little (bezel in the quad, cropped edge):
-		// search one image, shrunk from 100% to 76%, inside the other, both ways.
-		auto best = [](const cv::Mat& big, const cv::Mat& small) {
-			double m = -1;
-			for (double sc = 1.0; sc >= 0.76; sc -= 0.04) {
-				cv::Mat t, res;
-				cv::resize(small, t, cv::Size(), sc, sc, cv::INTER_AREA);
-				cv::matchTemplate(big, t, res, cv::TM_CCOEFF_NORMED);
-				double mx;
-				cv::minMaxLoc(res, nullptr, &mx);
-				m = std::max(m, mx);
-			}
-			return m;
-		};
-		*ncc = (float)std::max(best(A, B), best(B, A));
-		*edge = (float)std::max(best(ea, eb), best(eb, ea));
+		compare_gray(A, B, ncc, edge, err);
 	} catch (const cv::Exception& e) {
 		set_err(err, e.what());
 	}

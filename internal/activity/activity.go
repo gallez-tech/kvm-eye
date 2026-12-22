@@ -6,6 +6,7 @@ package activity
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 )
@@ -87,8 +88,7 @@ func (l *Log) Recent(n int) []Event {
 	if n <= 0 || n > len(l.events) {
 		n = len(l.events)
 	}
-	out := make([]Event, n)
-	copy(out, l.events[len(l.events)-n:])
+	out := slices.Clone(l.events[len(l.events)-n:])
 	for i := range out {
 		_, out[i].HasImage = l.images[out[i].ID]
 	}

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kvm-eye</title>
 <style>
+[hidden] { display: none !important; }
 :root {
   --bg: #f6f7f9; --panel: #ffffff; --ink: #16181d; --muted: #5d6470; --line: #dfe3e8;
   --accent: #2257d6; --ok: #18794e; --warn: #a35200; --bad: #c4302b; --chip: #eef1f5;
@@ -90,7 +91,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 
   <div class="views">
     <div class="panel">
-      <h2>HDMI (JetKVM) <small id="hdmiInfo"></small></h2>
+      <h2>KVM video <small id="hdmiInfo"></small></h2>
       <div class="view" id="hdmiView" tabindex="0" title="Click to click on the computer (needs the absolute mouse). Focus and turn on keyboard capture to type.">
         <img id="hdmiImg" alt="HDMI">
         <div class="msg" id="hdmiMsg"></div>
@@ -197,7 +198,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 
     <div class="panel">
       <h2>MCP for agents</h2>
-      <p class="muted">Streamable HTTP endpoint. Tools: webcam_snapshot, screen_view, hdmi_screenshot, compare, detect_screen, set_screen_corners, jetkvm_rpc, media_*, and kvm_* (the tools of the JetKVM).</p>
+      <p class="muted">Streamable HTTP endpoint. Use tools/list to see the tools available for the connected devices.</p>
       <pre id="mcpCmd"></pre>
     </div>
   </div>
@@ -226,15 +227,32 @@ function stream(img, url, msg) {
   img.onload = () => { msg.textContent = ""; };
   start();
 }
-stream($("hdmiImg"), "/stream/hdmi.mjpg", $("hdmiMsg"));
-stream($("screenImg"), "/stream/screen.mjpg", $("screenMsg"));
-stream($("camImg"), "/stream/webcam.mjpg", $("camMsg"));
+function configureSources(s) {
+  const caps = s.capabilities;
+  const panel = (id, show) => { $(id).closest(".panel").hidden = !show; };
+  panel("hdmiImg", caps.video);
+  panel("camImg", s.webcam !== "none");
+  panel("screenImg", s.webcam !== "none" && s.vision);
+  panel("captureBtn", caps.input);
+  panel("atxRow", caps.jetkvm);
+  panel("mediaInfo", caps.media);
+  panel("rpcBtn", caps.jetkvm);
+  $("kvmlink").hidden = !s.kvmUrl;
+  if (!caps.pointer) $("hdmiView").title = "View only";
+  if (caps.video) stream($("hdmiImg"), "/stream/hdmi.mjpg", $("hdmiMsg"));
+  if (s.webcam !== "none") {
+    stream($("camImg"), "/stream/webcam.mjpg", $("camMsg"));
+    if (s.vision) stream($("screenImg"), "/stream/screen.mjpg", $("screenMsg"));
+  }
+  if (caps.media) { refreshMedia(); setInterval(refreshMedia, 15000); }
+}
 
 // Status.
 let lastStatus = null;
 async function refreshStatus() {
   try {
     const s = await api("/api/status");
+    if (!lastStatus) configureSources(s);
     lastStatus = s;
     const k = s.kvm || {};
     const v = k.VideoState || {};
@@ -251,10 +269,11 @@ async function refreshStatus() {
     if (k.KeyboardLayout) chips.push(`<span class="chip">Layout <b>${esc(k.KeyboardLayout)}</b> ${esc(k.KeyboardTargetSystem || "")}</span>`);
     $("chips").innerHTML = chips.join("");
     if (s.kvmUrl) { $("kvmlink").href = s.kvmUrl; }
-    $("hdmiInfo").textContent = v.ready ? `${v.width}×${v.height} ${v.fps || ""} fps` : "";
+    $("hdmiInfo").textContent = v.ready ? `${v.width}×${v.height} ${v.fps || ""} fps` : (s.videoSource || "");
     $("screenInfo").textContent = q.found ? `${q.method}${s.pinned ? " (manual)" : ""}, ${Math.round(s.quadAgeSeconds)} s ago` : (s.quadError || "");
-    $("camInfo").textContent = q.box ? `YOLO ${q.box.class} ${Math.round(q.box.confidence * 100)}%` : "";
+    $("camInfo").textContent = q.box ? `YOLO ${q.box.class} ${Math.round(q.box.confidence * 100)}%` : (s.cameraSource || "");
     $("atxInfo").textContent = k.ATXState ? `ATX: power LED ${k.ATXState.power ? "on" : "off"}, disk LED ${k.ATXState.hdd ? "on" : "off"}. Power buttons need the ATX Power Control extension.` : "";
+    $("usbBoxes").closest(".panel").hidden = !k.UsbDevices;
     renderUsb(k.UsbDevices);
   } catch (e) { $("chips").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
 }
@@ -305,7 +324,7 @@ $("keysBtn").onclick = () => api("/api/input/press_key", { json: { keys: $("keys
 
 // Click on the HDMI picture -> click on the computer (screenshot pixels).
 $("hdmiView").addEventListener("click", (e) => {
-  const img = $("hdmiImg"); if (!img.naturalWidth) return;
+  const img = $("hdmiImg"); if (!lastStatus?.capabilities.pointer || !img.naturalWidth) return;
   const p = imgPoint(img, e); if (!p) return;
   api("/api/input/click", { json: { x: Math.round(p.x), y: Math.round(p.y) } }).catch(err => toast(err.message, true));
 });
@@ -367,7 +386,6 @@ async function refreshMedia() {
     }
   } catch (e) { $("mediaInfo").textContent = e.message; }
 }
-refreshMedia(); setInterval(refreshMedia, 15000);
 $("unmountBtn").onclick = () => api("/api/media/unmount", { method: "POST" }).then(() => { toast("Unmounted"); refreshMedia(); }).catch(e => toast(e.message, true));
 $("mountUrlBtn").onclick = () => api("/api/media/mount", { json: { url: $("mountUrl").value.trim(), mode: "CDROM" } }).then(() => { toast("Mounted"); refreshMedia(); }).catch(e => toast(e.message, true));
 $("uploadPathBtn").onclick = () => api("/api/media/upload", { json: { path: $("uploadPath").value.trim() } }).then(() => { toast("Upload started"); setTimeout(refreshMedia, 800); }).catch(e => toast(e.message, true));

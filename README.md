@@ -1,7 +1,6 @@
 # kvm-eye
 
-See and drive a computer through a [JetKVM](https://jetkvm.com) **and** a webcam
-pointed at its built-in screen.
+See and drive a computer with a [JetKVM](https://jetkvm.com) or independent video and input devices. Add a camera pointed at the built-in screen.
 
 A KVM only sees what the computer sends on its HDMI port. Many laptops show
 nothing there before the operating system starts: no logo, no boot menu, no
@@ -16,7 +15,7 @@ computer shows.
   virtual media (upload, mount as CD or disk, unmount), USB functions, and a
   console for any JetKVM method.
 - **MCP server** for AI agents (Streamable HTTP at `/mcp`, or stdio): its own
-  tools plus every tool of the JetKVM MCP server, relayed as `kvm_*`.
+  tools plus available tools of the JetKVM MCP server, relayed as `kvm_*`.
 - **Screen detection**: YOLO (Ultralytics YOLO11 / v8 ONNX, COCO classes
   `laptop` and `tv`) through the OpenCV dnn module, then OpenCV contours,
   brightness and colour thresholds and bezel holes inside the YOLO box, with
@@ -37,12 +36,15 @@ computer shows.
 
 ## Requirements
 
-- Linux, a UVC webcam that delivers MJPEG (tested: Logitech C922).
+- Linux. Local cameras must deliver MJPEG (tested with a Logitech C922).
+  HTTP video and VDO.Ninja can run without any local camera.
 - A JetKVM with firmware 0.5.13 or later (HTTP API). Optional: kvm-eye runs
   with a webcam only.
-- Go 1.25+, a C++17 compiler and OpenCV 5 with the `dnn`, `features` and
+- Go 1.27.4+, a C++17 compiler and OpenCV 5 with the `dnn`, `features` and
   `geometry` modules (Arch: `pacman -S opencv`). Build with `-tags nocv` for a
   version without detection.
+
+HTTP image uploads default to a 16 GiB limit. Set `-max-upload-bytes` to change it. Local file paths bypass this staging limit. Only one upload runs at a time.
 
 ## Install
 
@@ -63,7 +65,76 @@ install -d -m 700 ~/.config/kvm-eye
 printf '%s\n' 'jk_...' > ~/.config/kvm-eye/jetkvm.token && chmod 600 ~/.config/kvm-eye/jetkvm.token
 ```
 
-The user that runs kvm-eye must be able to open the camera (group `video`).
+For V4L2, the user that runs kvm-eye needs access to the camera (group `video`).
+
+## Mixing video, input and webcams
+
+The KVM video, keyboard/mouse controller and panel camera can come from
+different devices. Existing `-jetkvm` setups keep their defaults. The HTTP
+and MCP names containing `hdmi` always refer to the selected KVM video.
+
+```sh
+# JetKVM plus a phone pointed at the laptop panel
+kvm-eye serve -jetkvm 192.168.1.50 -webcam vdo:MY_STREAM_ID
+
+# VDO.Ninja as the only camera, including snapshots without a UI
+kvm-eye snapshot -webcam 'https://vdo.ninja/?view=MY_STREAM_ID' webcam panel.jpg
+
+# A USB HDMI capture card, an HTTP controller and a separate MJPEG camera
+kvm-eye serve -kvm-video /dev/video2 -kvm-input http://controller/api/input \
+  -webcam http://camera/stream.mjpg
+
+# A video feed without a controller or panel camera
+kvm-eye serve -kvm-video http://encoder/snapshot.jpg -no-webcam
+
+# JetKVM keyboard, power and media with an independent video source
+kvm-eye serve -jetkvm 192.168.1.50 -kvm-video vdo:HDMI_ID -webcam /dev/video0
+```
+
+Both video flags accept a V4L2 MJPEG device, an HTTP(S) JPEG snapshot or
+multipart MJPEG endpoint, or a VDO.Ninja viewer link. Identical sources
+share one receiver. Use `-kvm-video none` for control without KVM video.
+The default panel camera is still `/dev/video0`. Use `-no-webcam` if absent.
+The frame rate controls JPEG polling, VDO.Ninja JPEG output and V4L2 capture.
+Network feeds retain their native dimensions.
+
+### VDO.Ninja
+
+Start publishing on the phone or remote camera. Supply the **viewer** URL
+with one `view` ID, or use `vdo:ID`. For a self-hosted signaling server use
+`vdo:https://video.example.org/?view=ID&wss=signal.example.org`. Keep password-bearing URLs in
+`KVM_EYE_WEBCAM` or `KVM_EYE_KVM_VIDEO` instead of command-line arguments.
+
+VDO.Ninja uses the [Go NinjaSDK](https://github.com/steveseguin/ninjasdk/tree/main/go)
+and Pion for WebRTC. Install FFmpeg on the kvm-eye host for this mode
+(`pacman -S ffmpeg` on Arch). Other sources do not require it. Each distinct
+VDO.Ninja feed pipes its video to one FFmpeg process, which decodes VP8,
+VP9, H.264 or AV1 and returns JPEG frames. Audio is disabled.
+
+The receiver reads `view`, `room`, `password`, `nopassword`, `salt` and
+`wss` from the URL. It does not load a web page or apply page-specific
+layout and effects. Signaling defaults to the SDK's hosted service even
+for custom viewer domains unless you supply `wss`. For private deployments
+check the SDK's STUN and TURN defaults as well. Snapshot mode waits up to
+30 seconds for an initial frame. Continuous capture retries after a
+disconnect or a 15-second decoder stall.
+
+### Input contract
+
+`-kvm-input` replaces normal keyboard and mouse delivery. The controller
+must accept JSON POSTs at `<base>/<tool>`, using the input endpoints below.
+For example, `press_key` receives `{"keys":"ctrl+alt+delete"}` and `click`
+receives `{"x":100,"y":50}`. Return HTTP 2xx for success. The optional
+`KVM_EYE_INPUT_TOKEN` is a bearer token exclusively for this controller.
+Use a trusted HTTPS endpoint. Input can include sensitive keystrokes.
+
+An external controller must use the chosen video's pixel coordinates.
+When JetKVM controls a replacement video source, pointer tools and UI clicks
+are disabled because the coordinate systems may differ. JetKVM-specific
+RPC, power and media remain tied to the configured JetKVM. A Control token
+can mount directly when USB storage is already active. Admin is required
+to inspect or change USB functions. The upstream [JetKVM API](https://github.com/jetkvm/kvm/blob/dev/API.md)
+describes the device methods and token roles.
 
 ## Run
 
@@ -80,6 +151,9 @@ kvm-eye snapshot -jetkvm 192.168.1.50 screen screen.jpg  # hdmi|webcam|screen|ov
 | `-token-file` | `KVM_EYE_TOKEN_FILE`, or the token in `JETKVM_TOKEN` | `~/.config/kvm-eye/jetkvm.token` |
 | `-listen` | `KVM_EYE_LISTEN` | `127.0.0.1:8090` |
 | `-auth-file` | `KVM_EYE_AUTH_FILE` | none |
+| `-kvm-video` | `KVM_EYE_KVM_VIDEO` | JetKVM screenshot if configured |
+| `-kvm-input` | `KVM_EYE_KVM_INPUT` | JetKVM input if configured |
+| `-ffmpeg` | `KVM_EYE_FFMPEG` | `ffmpeg` on PATH |
 | `-webcam` | `KVM_EYE_WEBCAM` | `/dev/video0` |
 | `-size`, `-fps` | `KVM_EYE_SIZE` | `1920x1080`, 30 |
 | `-model` | `KVM_EYE_MODEL` | `~/.local/share/kvm-eye/models/yolo11n.onnx` |
@@ -103,12 +177,13 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 
 | Tool | Does |
 |---|---|
-| `hdmi_screenshot` | HDMI picture from the JetKVM, or a region of it. |
+| `hdmi_screenshot` | Selected KVM video frame or region. |
 | `screen_view` | The built-in screen from the webcam, straightened to 1280x720. |
 | `webcam_snapshot` | Webcam photo, with the detection drawn over it. |
 | `compare` | HDMI versus built-in screen: verdict, scores and both pictures. |
 | `detect_screen` | Run the detector now. |
 | `set_screen_corners` | Set the corners by hand, or go back to automatic. |
+| `kvm_input` | Send `tool` and `args` to an external HTTP controller. |
 | `jetkvm_rpc` | Call any JetKVM method (see the JetKVM `API.md`). |
 | `media_list`, `media_upload`, `media_mount`, `media_unmount` | Virtual media. Mount turns on USB mass storage when it is off; unmount puts the USB functions back. |
 | `kvm_*` | The JetKVM tools: `kvm_screenshot`, `kvm_click`, `kvm_type_text`, `kvm_press_key`, `kvm_power`, `kvm_mount_image`… |
@@ -117,14 +192,14 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 
 | Endpoint | |
 |---|---|
-| `GET /api/status` | JetKVM state, webcam, detected screen. |
+| `GET /api/status` | Source types, capabilities, optional JetKVM state, webcam and detected screen. |
 | `GET /snap/{hdmi,webcam,screen}.jpg` | Pictures (`webcam.jpg?overlay=0` for the raw frame, `hdmi.jpg?region=x,y,w,h`). |
 | `GET /stream/{hdmi,webcam,screen}.mjpg` | MJPEG streams (`?fps=`). |
 | `GET /api/compare` | Comparison report. |
 | `POST /api/detect`, `POST /api/quad`, `DELETE /api/quad` | Detection and manual corners. |
 | `POST /api/rpc` | `{"method": "...", "params": {...}}` relayed to the JetKVM. |
 | `POST /api/input/keypress` | `{"key": <HID usage>, "press": true}`. |
-| `POST /api/input/{type_text,press_key,click,move_mouse,scroll,drag,power,paste_text}` | Relayed to the JetKVM MCP tool of that name. |
+| `POST /api/input/{type_text,press_key,click,move_mouse,scroll,drag,power,paste_text}` | Relayed to the selected input controller. |
 | `GET /api/activity`, `GET /api/activity/stream` (SSE), `GET /api/activity/{id}` (picture) | Activity log. |
 | `GET /api/media`, `POST /api/media/{upload,mount,unmount}` | Virtual media. Upload takes the raw body with `?name=`, or `{"path": ...}` for a file on the kvm-eye host. |
 

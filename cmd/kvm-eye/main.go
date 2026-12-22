@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/activity"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
+	"github.com/gallez-tech/kvm-eye/internal/kvm"
 	"github.com/gallez-tech/kvm-eye/internal/mcpserver"
 	"github.com/gallez-tech/kvm-eye/internal/media"
 	"github.com/gallez-tech/kvm-eye/internal/server"
@@ -43,10 +45,12 @@ Flags (also from the environment):
 `
 
 type config struct {
+	video, input, ffmpeg                                     string
+	maxUploadBytes                                           int64
 	listen, jetkvm, tokenFile, authFile, device, size, model string
-	fps                                                       int
-	minConf                                                   float64
-	noWebcam, debug                                           bool
+	fps                                                      int
+	minConf                                                  float64
+	noWebcam, debug                                          bool
 }
 
 func env(key, def string) string {
@@ -60,11 +64,15 @@ func flags(name string) (*flag.FlagSet, *config) {
 	c := &config{}
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	home, _ := os.UserHomeDir()
+	fs.Int64Var(&c.maxUploadBytes, "max-upload-bytes", server.DefaultMaxUploadBytes, "maximum HTTP upload body size in bytes")
 	fs.StringVar(&c.listen, "listen", env("KVM_EYE_LISTEN", "127.0.0.1:8090"), "HTTP address (KVM_EYE_LISTEN)")
+	fs.StringVar(&c.video, "kvm-video", env("KVM_EYE_KVM_VIDEO", ""), "KVM video: V4L2 path, JPEG/MJPEG URL, VDO.Ninja viewer link, or none (default JetKVM)")
+	fs.StringVar(&c.input, "kvm-input", env("KVM_EYE_KVM_INPUT", ""), "HTTP input base URL, e.g. http://host/api/input (default JetKVM)")
+	fs.StringVar(&c.ffmpeg, "ffmpeg", env("KVM_EYE_FFMPEG", "ffmpeg"), "FFmpeg executable for VDO.Ninja")
 	fs.StringVar(&c.jetkvm, "jetkvm", env("KVM_EYE_JETKVM", ""), "JetKVM address, e.g. 192.168.1.50; empty for none (KVM_EYE_JETKVM)")
 	fs.StringVar(&c.tokenFile, "token-file", env("KVM_EYE_TOKEN_FILE", home+"/.config/kvm-eye/jetkvm.token"), "file with the JetKVM API token; JETKVM_TOKEN wins (KVM_EYE_TOKEN_FILE)")
 	fs.StringVar(&c.authFile, "auth-file", env("KVM_EYE_AUTH_FILE", ""), "file with a token required by the web UI and /mcp (KVM_EYE_AUTH_FILE)")
-	fs.StringVar(&c.device, "webcam", env("KVM_EYE_WEBCAM", "/dev/video0"), "V4L2 device (KVM_EYE_WEBCAM)")
+	fs.StringVar(&c.device, "webcam", env("KVM_EYE_WEBCAM", "/dev/video0"), "V4L2 path, HTTP JPEG/MJPEG URL, vdo:streamID or VDO.Ninja viewer link")
 	fs.BoolVar(&c.noWebcam, "no-webcam", false, "run without a webcam")
 	fs.StringVar(&c.size, "size", env("KVM_EYE_SIZE", "1920x1080"), "webcam size (MJPEG)")
 	fs.IntVar(&c.fps, "fps", 30, "webcam frame rate")
@@ -106,20 +114,87 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	kvm, err := c.kvmClient()
+	os.Exit(run(ctx, cmd, fs.Args(), c, log))
+}
+
+func run(parent context.Context, cmd string, args []string, c *config, log *slog.Logger) int {
+	ctx, stop := context.WithCancel(parent)
+	var receivers sync.WaitGroup
+	defer func() { stop(); receivers.Wait() }()
+	jet, err := c.kvmClient()
 	if err != nil {
 		log.Error("JetKVM", "err", err)
-		os.Exit(1)
+		return 1
 	}
-	var cam *webcam.Camera
-	if !c.noWebcam && c.device != "" {
-		w, h := 1920, 1080
-		if parts := strings.SplitN(c.size, "x", 2); len(parts) == 2 {
-			w, _ = strconv.Atoi(parts[0])
-			h, _ = strconv.Atoi(parts[1])
+	controls := kvm.Controls{Jet: jet}
+	var video eye.ScreenshotSource
+	var cam eye.FrameSource
+	var videoKind, camKind string
+	if jet != nil {
+		video = jet
+		videoKind = "jetkvm"
+		controls.Input = kvm.JetInput{Client: jet}
+		controls.Pointer = c.video == ""
+	}
+	if c.input != "" {
+		input, err := kvm.NewHTTPInput(c.input, os.Getenv("KVM_EYE_INPUT_TOKEN"))
+		if err != nil {
+			log.Error("KVM input", "err", err)
+			return 1
 		}
-		cam = webcam.New(webcam.Config{Device: c.device, Width: w, Height: h, FPS: c.fps}, log)
-		go cam.Run(ctx)
+		controls.Input = input
+		controls.Pointer = true
+	}
+	w, h := 1920, 1080
+	if parts := strings.SplitN(c.size, "x", 2); len(parts) == 2 {
+		w, _ = strconv.Atoi(parts[0])
+		h, _ = strconv.Atoi(parts[1])
+	}
+	feeds := map[string]*webcam.Camera{}
+	start := func(device string) (*webcam.Camera, error) {
+		if f := feeds[device]; f != nil {
+			return f, nil
+		}
+		f := webcam.New(webcam.Config{Device: device, Width: w, Height: h, FPS: c.fps, FFmpeg: c.ffmpeg}, log)
+		if err := f.Validate(); err != nil {
+			return nil, err
+		}
+		feeds[device] = f
+		if f.Kind() == "vdo" {
+			receivers.Go(func() { f.Run(ctx) })
+		} else {
+			go f.Run(ctx)
+		}
+		return f, nil
+	}
+	hdmiOnly := cmd == "snapshot" && len(args) > 0 && args[0] == "hdmi"
+	if !hdmiOnly && !c.noWebcam && c.device != "" {
+		f, err := start(c.device)
+		if err != nil {
+			log.Error("webcam", "err", err)
+			return 1
+		}
+		cam, camKind = f, f.Kind()
+	}
+	if c.video == "none" {
+		video = nil
+		videoKind = ""
+	} else if c.video != "" && (cmd != "snapshot" || hdmiOnly) {
+		f, err := start(c.video)
+		if err != nil {
+			log.Error("KVM video", "err", err)
+			return 1
+		}
+		video, videoKind = f, f.Kind()
+		if hdmiOnly {
+			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+			_, _, err = f.Next(wait, 0)
+			cancel()
+			if err != nil {
+				log.Error("waiting for KVM video", "err", err)
+				return 1
+			}
+		}
 	}
 	model := c.model
 	if model != "" {
@@ -128,22 +203,22 @@ func main() {
 			model = ""
 		}
 	}
-	e := eye.New(cam, kvm, eye.Options{Model: model, MinConf: c.minConf}, log)
+	e := eye.New(cam, video, eye.Options{Model: model, MinConf: c.minConf}, log)
 	act := activity.New(300, 60)
 	var mm *media.Manager
-	if kvm != nil {
-		mm = &media.Manager{KVM: kvm}
+	if jet != nil {
+		mm = &media.Manager{KVM: jet}
 	}
 
 	switch cmd {
 	case "snapshot":
-		os.Exit(snapshot(ctx, fs.Args(), e))
+		return snapshot(ctx, args, e)
 	case "mcp":
 		go e.Run(ctx)
-		s := mcpserver.New(ctx, e, mm, act, log)
+		s := mcpserver.New(ctx, e, controls, mm, act, log)
 		if err := s.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("mcp", "err", err)
-			os.Exit(1)
+			return 1
 		}
 	case "serve":
 		go e.Run(ctx)
@@ -152,14 +227,14 @@ func main() {
 			b, err := os.ReadFile(c.authFile)
 			if err != nil {
 				log.Error("auth file", "err", err)
-				os.Exit(1)
+				return 1
 			}
 			auth = strings.TrimSpace(string(b))
 		}
-		srv := &server.Server{Eye: e, Media: mm, Activity: act, MCP: mcpserver.New(ctx, e, mm, act, log), AuthToken: auth,
+		srv := &server.Server{Controls: controls, VideoKind: videoKind, CameraKind: camKind, UploadContext: ctx, MaxUploadBytes: c.maxUploadBytes, Eye: e, Media: mm, Activity: act, MCP: mcpserver.New(ctx, e, controls, mm, act, log), AuthToken: auth,
 			Log: log, Version: version}
-		if kvm != nil {
-			srv.KVMURL = kvm.BaseURL
+		if jet != nil {
+			srv.KVMURL = jet.BaseURL
 		}
 		hs := &http.Server{Addr: c.listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
@@ -168,15 +243,16 @@ func main() {
 			defer cancel()
 			_ = hs.Shutdown(sctx)
 		}()
-		log.Info("kvm-eye listening", "addr", c.listen, "jetkvm", c.jetkvm, "webcam", c.device, "yolo", model != "", "auth", auth != "")
+		log.Info("kvm-eye listening", "addr", c.listen, "jetkvm", c.jetkvm, "webcam", camKind, "video", videoKind, "yolo", model != "", "auth", auth != "")
 		if auth == "" && !strings.HasPrefix(c.listen, "127.") && !strings.HasPrefix(c.listen, "localhost") {
 			log.Warn("listening beyond localhost without -auth-file: anyone on the network can drive the computer")
 		}
 		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http", "err", err)
-			os.Exit(1)
+			return 1
 		}
 	}
+	return 0
 }
 
 func (c *config) kvmClient() (*jetkvm.Client, error) {
@@ -207,7 +283,7 @@ func snapshot(ctx context.Context, args []string, e *eye.Eye) int {
 			fmt.Fprintln(os.Stderr, "no webcam")
 			return 1
 		}
-		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		_, _, err = e.Cam.Next(wctx, 0)
 		cancel()
 		if err != nil {

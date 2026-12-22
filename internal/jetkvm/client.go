@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -57,6 +58,12 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("jetkvm rpc %d: %s", e.Code, e.Message)
 }
 
+// Forbidden identifies a JetKVM role restriction, distinct from an invalid token.
+func Forbidden(err error) bool {
+	var rpc *RPCError
+	return errors.As(err, &rpc) && rpc.Code == -32002
+}
+
 // Busy reports whether a person has priority on the input (-32005).
 func (e *RPCError) Busy() bool { return e.Code == -32005 }
 
@@ -77,12 +84,19 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, ct
 // Call runs one JSON-RPC method. params is nil or a struct/map with named
 // parameters. The raw result is returned.
 func (c *Client) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.rpc(ctx, "/api/rpc", method, params)
+}
+
+func (c *Client) rpc(ctx context.Context, path, method string, params any) (json.RawMessage, error) {
 	req := map[string]any{"jsonrpc": "2.0", "id": c.id.Add(1), "method": method}
 	if params != nil {
 		req["params"] = params
 	}
-	b, _ := json.Marshal(req)
-	resp, err := c.do(ctx, http.MethodPost, "/api/rpc", bytes.NewReader(b), "application/json")
+	b, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("encode %s: %w", method, err)
+	}
+	resp, err := c.do(ctx, http.MethodPost, path, bytes.NewReader(b), "application/json")
 	if err != nil {
 		return nil, err
 	}
@@ -91,12 +105,26 @@ func (c *Client) Call(ctx context.Context, method string, params any) (json.RawM
 		Result json.RawMessage `json:"result"`
 		Error  *RPCError       `json:"error"`
 	}
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err := json.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("jetkvm rpc %s: HTTP %d: %s", method, resp.StatusCode, strings.TrimSpace(string(data)))
+	const limit = 32 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", method, err)
 	}
-	if r.Error != nil {
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s: response exceeds %d bytes", method, limit)
+	}
+	decodeErr := json.Unmarshal(data, &r)
+	if decodeErr == nil && r.Error != nil {
 		return nil, r.Error
+	}
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("jetkvm %s: HTTP %d: %.512s", method, resp.StatusCode, data)
+	}
+	if decodeErr != nil {
+		return nil, fmt.Errorf("decode %s: %w", method, decodeErr)
+	}
+	if len(r.Result) == 0 {
+		return nil, fmt.Errorf("jetkvm %s: missing result", method)
 	}
 	return r.Result, nil
 }
@@ -171,28 +199,11 @@ type MCPResult struct {
 }
 
 func (c *Client) mcp(ctx context.Context, method string, params any, out any) error {
-	req := map[string]any{"jsonrpc": "2.0", "id": c.id.Add(1), "method": method}
-	if params != nil {
-		req["params"] = params
-	}
-	b, _ := json.Marshal(req)
-	resp, err := c.do(ctx, http.MethodPost, "/api/mcp", bytes.NewReader(b), "application/json")
+	raw, err := c.rpc(ctx, "/api/mcp", method, params)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	var r struct {
-		Result json.RawMessage `json:"result"`
-		Error  *RPCError       `json:"error"`
-	}
-	if err := json.Unmarshal(data, &r); err != nil {
-		return fmt.Errorf("jetkvm mcp %s: HTTP %d: %s", method, resp.StatusCode, strings.TrimSpace(string(data)))
-	}
-	if r.Error != nil {
-		return r.Error
-	}
-	return json.Unmarshal(r.Result, out)
+	return json.Unmarshal(raw, out)
 }
 
 // MCPTools lists the tools of the JetKVM MCP server for this token.
@@ -245,6 +256,9 @@ func (c *Client) Upload(ctx context.Context, filename string, src io.ReaderAt, s
 		return err
 	}
 	off := start.AlreadyUploadedBytes
+	if off < 0 || off > size || start.DataChannel == "" {
+		return fmt.Errorf("invalid upload session for %q", filename)
+	}
 	body := io.NewSectionReader(src, off, size-off)
 	var r io.Reader = body
 	if progress != nil {
@@ -308,26 +322,37 @@ func (c *Client) SetUSBDevices(ctx context.Context, d USBDevices) error {
 }
 
 // EnsureMassStorage turns on the mass storage function if it is off and
-// returns a function that restores the previous set. Mounting an image fails
+// returns a restore function only if it changed USB. Call it even on
+// cancellation during re-enumeration. Mounting an image fails
 // while mass storage is off ("failed to eject before setting mass storage mode").
 func (c *Client) EnsureMassStorage(ctx context.Context) (restore func(context.Context) error, err error) {
 	before, err := c.GetUSBDevices(ctx)
+	// Control can mount directly if mass storage is already enabled. Only
+	// Admin can inspect or change the USB switches.
+	if Forbidden(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
+	if before == nil {
+		return nil, errors.New("missing USB configuration")
+	}
 	if before["mass_storage"] {
-		return func(context.Context) error { return nil }, nil
+		return nil, nil
 	}
-	after := USBDevices{}
-	for k, v := range before {
-		after[k] = v
-	}
+	after := maps.Clone(before)
 	after["mass_storage"] = true
 	if err := c.SetUSBDevices(ctx, after); err != nil {
 		return nil, err
 	}
-	time.Sleep(2 * time.Second) // the USB gadget re-enumerates
-	return func(ctx context.Context) error { return c.SetUSBDevices(ctx, before) }, nil
+	restore = func(ctx context.Context) error { return c.SetUSBDevices(ctx, before) }
+	select {
+	case <-ctx.Done():
+		return restore, ctx.Err()
+	case <-time.After(2 * time.Second):
+		return restore, nil // USB re-enumeration
+	}
 }
 
 // MountStorage mounts a stored image. mode is "CDROM" or "Disk".

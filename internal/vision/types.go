@@ -1,5 +1,10 @@
 package vision
 
+import "errors"
+
+// ErrComparison means the warp succeeded but similarity could not be computed.
+var ErrComparison = errors.New("comparison failed")
+
 // Point is a pixel position in the source frame.
 type Point struct {
 	X float64 `json:"x"`

@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/activity"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
+	"github.com/gallez-tech/kvm-eye/internal/kvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
 )
@@ -28,234 +28,157 @@ var Version = "dev"
 
 // New builds the MCP server. JetKVM tools are listed once at start; when the
 // JetKVM is unreachable they are left out.
-func New(ctx context.Context, e *eye.Eye, m *media.Manager, act *activity.Log, log *slog.Logger) *mcp.Server {
+func New(ctx context.Context, e *eye.Eye, controls kvm.Controls, m *media.Manager, act *activity.Log, log *slog.Logger) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "kvm-eye", Version: Version}, &mcp.ServerOptions{
-		Instructions: "kvm-eye sees a computer through a JetKVM (HDMI capture, keyboard, mouse, virtual media) " +
-			"and a webcam pointed at its built-in screen. Use hdmi_screenshot first; when it reports no HDMI " +
-			"picture (firmware, boot menu, installer on the built-in panel), use screen_view. compare tells which " +
-			"one to trust. kvm_* tools are the tools of the JetKVM itself; their coordinates are HDMI pixels.",
+		Instructions: "Use hdmi_screenshot for the configured KVM video and screen_view for the built-in panel. Compare checks whether they match. JetKVM tools use JetKVM screenshot pixels only.",
 	})
-	add := func(name, desc string, schema map[string]any, h func(context.Context, json.RawMessage) (*mcp.CallToolResult, error)) {
-		if schema == nil {
-			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+	addLocal(s, act, "webcam_snapshot", "Photo from the webcam. With overlay, the detected screen is outlined in green and the YOLO box in orange.", func(ctx context.Context, a webcamArgs) (*mcp.CallToolResult, error) {
+		img, err := e.Webcam(a.Overlay == nil || *a.Overlay)
+		if err != nil {
+			return nil, err
 		}
-		s.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema},
-			record(act, name, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				var args json.RawMessage
-				if req.Params != nil {
-					args = req.Params.Arguments
-				}
-				res, err := h(ctx, args)
-				if err != nil {
-					return errResult(err), nil
-				}
-				return res, nil
-			}))
-	}
-	obj := func(props map[string]any, required ...string) map[string]any {
-		m := map[string]any{"type": "object", "properties": props}
-		if len(required) > 0 {
-			m["required"] = required
+		q, at, pinned, _ := e.Quad()
+		return imageResult(img, fmt.Sprintf("screen found=%v method=%s score=%.2f pinned=%v detected %s ago",
+			q.Found, q.Method, q.Score, pinned, time.Since(at).Round(time.Second))), nil
+	})
+
+	addLocal(s, act, "screen_view", "The built-in screen of the computer as the webcam sees it, straightened to 1280x720. Works when HDMI shows nothing.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+		img, err := e.Screen()
+		if err != nil {
+			return nil, err
 		}
-		return m
+		return imageResult(img, "straightened webcam view of the built-in screen"), nil
+	})
+
+	addLocal(s, act, "hdmi_screenshot", "Screenshot of the configured KVM video, in source pixels.", func(ctx context.Context, a hdmiArgs) (*mcp.CallToolResult, error) {
+		img, err := e.Screenshot(ctx, a.Region)
+		if err != nil {
+			return nil, err
+		}
+		return imageResult(img, "HDMI picture"), nil
+	})
+
+	addLocal(s, act, "compare", "Compare the HDMI output with the built-in screen seen by the webcam. Returns both pictures and a verdict.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+		comparison := e.CompareImages(ctx)
+		j, _ := json.MarshalIndent(comparison.Report, "", "  ")
+		res := textResult(string(j))
+		if img := comparison.HDMI; img != nil {
+			res.Content = append(res.Content, &mcp.TextContent{Text: "HDMI:"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
+		}
+		if img := comparison.Screen; img != nil {
+			res.Content = append(res.Content, &mcp.TextContent{Text: "Webcam (built-in screen):"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
+		}
+		return res, nil
+	})
+
+	addLocal(s, act, "detect_screen", "Run the screen detector now (YOLO + OpenCV) on the latest webcam frame and return the corners.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+		q, err := e.Detect()
+		if err != nil {
+			return nil, err
+		}
+		j, _ := json.MarshalIndent(q, "", "  ")
+		img, _ := e.Webcam(true)
+		res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(j)}}}
+		if img != nil {
+			res.Content = append(res.Content, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
+		}
+		return res, nil
+	})
+
+	addLocal(s, act, "set_screen_corners", "Set the screen corners by hand, in webcam pixels (top-left, top-right, bottom-right, bottom-left). Send no points to go back to automatic detection.", func(ctx context.Context, a cornerArgs) (*mcp.CallToolResult, error) {
+		if len(a.Points) == 0 {
+			e.Unpin()
+			return textResult("automatic detection on"), nil
+		}
+		if len(a.Points) != 4 {
+			return nil, fmt.Errorf("need 4 points")
+		}
+		var p [4]vision.Point
+		for i, xy := range a.Points {
+			if len(xy) != 2 {
+				return nil, fmt.Errorf("point %d needs x and y", i)
+			}
+			p[i] = vision.Point{X: xy[0], Y: xy[1]}
+		}
+		e.Pin(p)
+		return textResult("corners set"), nil
+	})
+
+	if _, native := controls.Input.(kvm.JetInput); controls.Input != nil && !native {
+		addLocal(s, act, "kvm_input", "Send input to the configured HTTP controller.", func(ctx context.Context, a inputArgs) (*mcp.CallToolResult, error) {
+			msg, err := controls.Send(ctx, a.Tool, a.Args)
+			if err != nil {
+				return nil, err
+			}
+			if msg == "" {
+				msg = "ok"
+			}
+			return textResult(msg), nil
+		})
 	}
-	str := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
-	boolean := func(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
-
-	add("webcam_snapshot", "Photo from the webcam. With overlay, the detected screen is outlined in green and the YOLO box in orange.",
-		obj(map[string]any{"overlay": boolean("Draw the detection (default true).")}),
-		func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error) {
-			var a struct {
-				Overlay *bool `json:"overlay"`
-			}
-			_ = json.Unmarshal(raw, &a)
-			img, err := e.Webcam(a.Overlay == nil || *a.Overlay)
-			if err != nil {
-				return nil, err
-			}
-			q, at, pinned, _ := e.Quad()
-			return imageResult(img, fmt.Sprintf("screen found=%v method=%s score=%.2f pinned=%v detected %s ago",
-				q.Found, q.Method, q.Score, pinned, time.Since(at).Round(time.Second))), nil
-		})
-
-	add("screen_view", "The built-in screen of the computer as the webcam sees it, straightened to 1280x720. Works when HDMI shows nothing.",
-		nil, func(ctx context.Context, _ json.RawMessage) (*mcp.CallToolResult, error) {
-			img, err := e.Screen()
-			if err != nil {
-				return nil, err
-			}
-			return imageResult(img, "straightened webcam view of the built-in screen"), nil
-		})
-
-	add("hdmi_screenshot", "Screenshot of the HDMI output from the JetKVM (max 1280x720). Fails when the computer sends no HDMI picture.",
-		obj(map[string]any{"region": str("Optional x,y,width,height in screenshot pixels, to read small text.")}),
-		func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error) {
-			var a struct {
-				Region string `json:"region"`
-			}
-			_ = json.Unmarshal(raw, &a)
-			if e.KVM == nil {
-				return nil, fmt.Errorf("no JetKVM configured")
-			}
-			var img []byte
-			var err error
-			if a.Region != "" {
-				img, err = e.KVM.Screenshot(ctx, a.Region)
-			} else {
-				img, err = e.HDMI(ctx)
-			}
-			if err != nil {
-				return nil, err
-			}
-			return imageResult(img, "HDMI picture"), nil
-		})
-
-	add("compare", "Compare the HDMI output with the built-in screen seen by the webcam. Returns both pictures and a verdict.",
-		nil, func(ctx context.Context, _ json.RawMessage) (*mcp.CallToolResult, error) {
-			c := e.Compare(ctx)
-			j, _ := json.MarshalIndent(c, "", "  ")
-			res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(j)}}}
-			if c.HDMISignal {
-				if img, err := e.HDMI(ctx); err == nil {
-					res.Content = append(res.Content, &mcp.TextContent{Text: "HDMI:"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
-				}
-			}
-			if c.ScreenFound {
-				if img, err := e.Screen(); err == nil {
-					res.Content = append(res.Content, &mcp.TextContent{Text: "Webcam (built-in screen):"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
-				}
-			}
-			return res, nil
-		})
-
-	add("detect_screen", "Run the screen detector now (YOLO + OpenCV) on the latest webcam frame and return the corners.",
-		nil, func(ctx context.Context, _ json.RawMessage) (*mcp.CallToolResult, error) {
-			q, err := e.Detect()
-			if err != nil {
-				return nil, err
-			}
-			j, _ := json.MarshalIndent(q, "", "  ")
-			img, _ := e.Webcam(true)
-			res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(j)}}}
-			if img != nil {
-				res.Content = append(res.Content, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
-			}
-			return res, nil
-		})
-
-	add("set_screen_corners", "Set the screen corners by hand, in webcam pixels (top-left, top-right, bottom-right, bottom-left). Send no points to go back to automatic detection.",
-		obj(map[string]any{"points": map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "number"}}, "description": "[[x,y] x 4]"}}),
-		func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error) {
-			var a struct {
-				Points [][]float64 `json:"points"`
-			}
-			if err := json.Unmarshal(raw, &a); err != nil {
-				return nil, err
-			}
-			if len(a.Points) == 0 {
-				e.Unpin()
-				return textResult("automatic detection on"), nil
-			}
-			if len(a.Points) != 4 {
-				return nil, fmt.Errorf("need 4 points")
-			}
-			var p [4]vision.Point
-			for i, xy := range a.Points {
-				if len(xy) != 2 {
-					return nil, fmt.Errorf("point %d needs x and y", i)
-				}
-				p[i] = vision.Point{X: xy[0], Y: xy[1]}
-			}
-			e.Pin(p)
-			return textResult("corners set"), nil
-		})
-
-	add("jetkvm_rpc", "Call any JSON-RPC method of the JetKVM web UI (see the JetKVM API.md method tables), e.g. getVideoState, getUsbDevices, setATXPowerAction.",
-		obj(map[string]any{"method": str("Method name."), "params": map[string]any{"type": "object", "description": "Named parameters."}}, "method"),
-		func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error) {
-			var a struct {
-				Method string         `json:"method"`
-				Params map[string]any `json:"params"`
-			}
-			if err := json.Unmarshal(raw, &a); err != nil {
-				return nil, err
-			}
-			if e.KVM == nil {
-				return nil, fmt.Errorf("no JetKVM configured")
-			}
+	if controls.Jet != nil {
+		addLocal(s, act, "jetkvm_rpc", "Call any JSON-RPC method of the JetKVM web UI (see the JetKVM API.md method tables), e.g. getVideoState, getUsbDevices, setATXPowerAction.", func(ctx context.Context, a rpcArgs) (*mcp.CallToolResult, error) {
 			var params any
 			if len(a.Params) > 0 {
 				params = a.Params
 			}
-			r, err := e.KVM.Call(ctx, a.Method, params)
+			r, err := controls.Jet.Call(ctx, a.Method, params)
 			if err != nil {
 				return nil, err
-			}
-			if len(r) == 0 {
-				r = []byte("null")
 			}
 			return textResult(string(r)), nil
 		})
 
+	}
 	if m != nil {
-		add("media_list", "List the disk images stored on the JetKVM and the mounted one.", nil,
-			func(ctx context.Context, _ json.RawMessage) (*mcp.CallToolResult, error) {
-				st, err := m.Status(ctx)
-				if err != nil {
-					return nil, err
-				}
-				j, _ := json.MarshalIndent(st, "", "  ")
-				return textResult(string(j)), nil
-			})
-		add("media_upload", "Upload a local ISO or IMG file (on the kvm-eye host) to the JetKVM storage. Resumes an interrupted upload.",
-			obj(map[string]any{"path": str("Absolute path on the kvm-eye host."), "name": str("Name on the JetKVM (default: file name).")}, "path"),
-			func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error) {
-				var a struct{ Path, Name string }
-				if err := json.Unmarshal(raw, &a); err != nil {
-					return nil, err
-				}
-				if a.Name == "" {
-					a.Name = filepath.Base(a.Path)
-				}
-				if _, err := os.Stat(a.Path); err != nil {
-					return nil, err
-				}
-				if err := m.UploadFile(ctx, a.Path, a.Name); err != nil {
-					return nil, err
-				}
-				return textResult("uploaded " + a.Name), nil
-			})
-		add("media_mount", "Mount a stored image (CDROM or Disk). Turns on the USB mass storage function when it is off and remembers to restore it at unmount.",
-			obj(map[string]any{"filename": str("Stored image name."), "url": str("Or an http(s) URL of an image."), "mode": str("CDROM (default) or Disk.")}),
-			func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error) {
-				var a struct{ Filename, URL, Mode string }
-				if err := json.Unmarshal(raw, &a); err != nil {
-					return nil, err
-				}
-				if err := m.Mount(ctx, a.Filename, a.URL, a.Mode); err != nil {
-					return nil, err
-				}
-				return textResult("mounted"), nil
-			})
-		add("media_unmount", "Unmount the virtual media and restore the USB functions changed by media_mount.", nil,
-			func(ctx context.Context, _ json.RawMessage) (*mcp.CallToolResult, error) {
-				if err := m.Unmount(ctx); err != nil {
-					return nil, err
-				}
-				return textResult("unmounted"), nil
-			})
+		addLocal(s, act, "media_list", "List the disk images stored on the JetKVM and the mounted one.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+			st, err := m.Status(ctx)
+			if err != nil {
+				return nil, err
+			}
+			j, _ := json.MarshalIndent(st, "", "  ")
+			return textResult(string(j)), nil
+		})
+		addLocal(s, act, "media_upload", "Upload a local ISO or IMG file (on the kvm-eye host) to the JetKVM storage. Resumes an interrupted upload.", func(ctx context.Context, a uploadArgs) (*mcp.CallToolResult, error) {
+			if a.Name == "" {
+				a.Name = filepath.Base(a.Path)
+			}
+			if err := m.UploadFile(ctx, a.Path, a.Name); err != nil {
+				return nil, err
+			}
+			return textResult("uploaded " + a.Name), nil
+		})
+		addLocal(s, act, "media_mount", "Mount a stored image (CDROM or Disk). Turns on the USB mass storage function when it is off and remembers to restore it at unmount.", func(ctx context.Context, a mountArgs) (*mcp.CallToolResult, error) {
+			if err := m.Mount(ctx, a.Filename, a.URL, a.Mode); err != nil {
+				return nil, err
+			}
+			return textResult("mounted"), nil
+		})
+		addLocal(s, act, "media_unmount", "Unmount the virtual media and restore the USB functions changed by media_mount.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+			if err := m.Unmount(ctx); err != nil {
+				return nil, err
+			}
+			return textResult("unmounted"), nil
+		})
 	}
 
 	// Relay the JetKVM MCP tools.
-	if e.KVM != nil {
+	if controls.Jet != nil {
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		tools, err := e.KVM.MCPTools(lctx)
+		tools, err := controls.Jet.MCPTools(lctx)
 		cancel()
 		if err != nil {
 			log.Warn("JetKVM MCP tools not relayed", "err", err)
 		}
 		for _, t := range tools {
 			name := t.Name
+			// A replacement controller or feed may use different coordinates.
+			if _, native := controls.Input.(kvm.JetInput); !native && kvm.IsInput(name) {
+				continue
+			}
+			if !controls.Pointer && kvm.IsPointer(name) {
+				continue
+			}
 			var schema any = map[string]any{"type": "object"}
 			if len(t.InputSchema) > 0 {
 				var sc map[string]any
@@ -269,7 +192,7 @@ func New(ctx context.Context, e *eye.Eye, m *media.Manager, act *activity.Log, l
 					if req.Params != nil && len(req.Params.Arguments) > 0 {
 						_ = json.Unmarshal(req.Params.Arguments, &args)
 					}
-					r, err := e.KVM.MCPCall(ctx, name, args)
+					r, err := controls.Jet.MCPCall(ctx, name, args)
 					if err != nil {
 						return errResult(err), nil
 					}
@@ -352,4 +275,46 @@ func imageResult(img []byte, caption string) *mcp.CallToolResult {
 
 func errResult(err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
+}
+
+type webcamArgs struct {
+	Overlay *bool `json:"overlay,omitempty" jsonschema:"Draw the detection (default true)."`
+}
+type hdmiArgs struct {
+	Region string `json:"region,omitempty" jsonschema:"Optional x,y,width,height in screenshot pixels."`
+}
+type cornerArgs struct {
+	Points [][]float64 `json:"points,omitempty" jsonschema:"Four pixel pairs in clockwise order from top left."`
+}
+type rpcArgs struct {
+	Method string         `json:"method" jsonschema:"JetKVM method name."`
+	Params map[string]any `json:"params,omitempty" jsonschema:"Named parameters."`
+}
+type uploadArgs struct {
+	Path string `json:"path" jsonschema:"Absolute path on the kvm-eye host."`
+	Name string `json:"name,omitempty" jsonschema:"Name on the JetKVM (defaults to file name)."`
+}
+type mountArgs struct {
+	Filename string `json:"filename,omitempty" jsonschema:"Stored image name."`
+	URL      string `json:"url,omitempty" jsonschema:"HTTP(S) image URL instead of a stored file."`
+	Mode     string `json:"mode,omitempty" jsonschema:"CDROM (default) or Disk."`
+}
+
+func addLocal[T any](s *mcp.Server, act *activity.Log, name, desc string, h func(context.Context, T) (*mcp.CallToolResult, error)) {
+	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc}, func(ctx context.Context, req *mcp.CallToolRequest, a T) (*mcp.CallToolResult, any, error) {
+		handler := record(act, name, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			res, err := h(ctx, a)
+			if err != nil {
+				return errResult(err), nil
+			}
+			return res, nil
+		})
+		res, err := handler(ctx, req)
+		return res, nil, err
+	})
+}
+
+type inputArgs struct {
+	Tool string         `json:"tool" jsonschema:"keypress, type_text, press_key, paste_text, click, move_mouse, scroll, drag or power"`
+	Args map[string]any `json:"args" jsonschema:"Input parameters such as text, keys, x and y, or key and press."`
 }

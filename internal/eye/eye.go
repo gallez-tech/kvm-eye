@@ -11,9 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
-	"github.com/gallez-tech/kvm-eye/internal/webcam"
 )
 
 // Options tune the screen tracking.
@@ -28,8 +26,8 @@ type Options struct {
 
 // Eye is safe for concurrent use.
 type Eye struct {
-	Cam  *webcam.Camera // may be nil
-	KVM  *jetkvm.Client // may be nil
+	Cam FrameSource // may be nil
+
 	opts Options
 	log  *slog.Logger
 
@@ -39,27 +37,30 @@ type Eye struct {
 	pinned  bool // corners set by hand
 	lastErr string
 
-	hdmiMu  sync.Mutex
-	hdmi    []byte
-	hdmiAt  time.Time
-	hdmiErr error
+	hdmi            screenshotCache
+	screen, overlay renderCache
 }
 
 // New returns an Eye. Call Run to track the screen in the background.
-func New(cam *webcam.Camera, kvm *jetkvm.Client, opts Options, log *slog.Logger) *Eye {
+func New(cam FrameSource, video ScreenshotSource, opts Options, log *slog.Logger) *Eye {
 	if opts.MinConf == 0 {
 		opts.MinConf = 0.25
 	}
-	if opts.Interval == 0 {
+	if opts.Interval <= 0 {
 		opts.Interval = time.Second
 	}
-	if opts.OutWidth == 0 {
-		opts.OutWidth, opts.OutHeight = 1280, 720
+	if opts.OutWidth <= 0 {
+		opts.OutWidth = 1280
 	}
-	if opts.JPEGQuality == 0 {
+	if opts.OutHeight <= 0 {
+		opts.OutHeight = 720
+	}
+	if opts.JPEGQuality <= 0 {
 		opts.JPEGQuality = 85
 	}
-	return &Eye{Cam: cam, KVM: kvm, opts: opts, log: log}
+	e := &Eye{Cam: cam, opts: opts, log: log}
+	e.hdmi.source = video
+	return e
 }
 
 // Run detects the screen periodically until ctx ends.
@@ -85,7 +86,7 @@ func (e *Eye) Run(ctx context.Context) {
 		}
 		// Every 5th round, try to match the HDMI picture: when the screen
 		// shows the HDMI output, feature matching gives exact corners.
-		if n%5 == 0 && e.KVM != nil {
+		if n%5 == 0 && e.HasVideo() {
 			if q, err := e.locateHDMI(ctx); err == nil && q.Found && q.Inliers >= 25 {
 				e.setQuad(q)
 				continue
@@ -134,6 +135,9 @@ func (e *Eye) locateHDMI(ctx context.Context) (vision.Quad, error) {
 func (e *Eye) setQuad(q vision.Quad) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.pinned {
+		return
+	}
 	if e.quad.Found && time.Since(e.quadAt) < 10*time.Minute {
 		// Keep a better recent quad over a weaker new one: a screen that goes
 		// dark (sleep, reboot) is hard to find, but it has not moved.
@@ -159,13 +163,17 @@ func (e *Eye) Pin(pts [4]vision.Point) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.quad = vision.Quad{Found: true, Points: pts, Score: 1, Method: "manual"}
-	e.quadAt, e.pinned = time.Now(), true
+	e.quadAt, e.pinned, e.lastErr = time.Now(), true, ""
 }
 
 // Unpin returns to automatic tracking.
 func (e *Eye) Unpin() {
 	e.mu.Lock()
-	e.pinned = false
+	if e.pinned {
+		e.quad = vision.Quad{}
+		e.quadAt = time.Time{}
+		e.pinned = false
+	}
 	e.mu.Unlock()
 }
 
@@ -189,94 +197,23 @@ func (e *Eye) Webcam(overlay bool) ([]byte, error) {
 	return vision.Overlay(frame, q, e.opts.JPEGQuality)
 }
 
+func (e *Eye) screenInput() ([]byte, vision.Quad, error) {
+	if e.Cam == nil {
+		return nil, vision.Quad{}, errors.New("no webcam")
+	}
+	frame, _, err := e.Cam.Frame()
+	q, _, _, _ := e.Quad()
+	if err == nil && !q.Found {
+		err = errors.New("screen not found in the webcam picture yet")
+	}
+	return frame, q, err
+}
+
 // Screen returns the straightened screen from the webcam.
 func (e *Eye) Screen() ([]byte, error) {
-	return e.ScreenFrom(nil)
-}
-
-// ScreenFrom straightens the given webcam frame (or the latest one when nil).
-func (e *Eye) ScreenFrom(frame []byte) ([]byte, error) {
-	if e.Cam == nil {
-		return nil, errors.New("no webcam")
-	}
-	if frame == nil {
-		var err error
-		if frame, _, err = e.Cam.Frame(); err != nil {
-			return nil, err
-		}
-	}
-	q, _, _, _ := e.Quad()
-	if !q.Found {
-		return nil, errors.New("screen not found in the webcam picture yet")
+	frame, q, err := e.screenInput()
+	if err != nil {
+		return nil, err
 	}
 	return vision.Warp(frame, q, e.opts.OutWidth, e.opts.OutHeight, e.opts.JPEGQuality)
-}
-
-// HDMI returns the JetKVM screenshot, cached for 400 ms.
-func (e *Eye) HDMI(ctx context.Context) ([]byte, error) {
-	if e.KVM == nil {
-		return nil, errors.New("no JetKVM")
-	}
-	e.hdmiMu.Lock()
-	defer e.hdmiMu.Unlock()
-	if time.Since(e.hdmiAt) < 400*time.Millisecond {
-		return e.hdmi, e.hdmiErr
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	e.hdmi, e.hdmiErr = e.KVM.Screenshot(ctx, "")
-	e.hdmiAt = time.Now()
-	return e.hdmi, e.hdmiErr
-}
-
-// Comparison is the HDMI versus webcam report.
-type Comparison struct {
-	HDMISignal  bool               `json:"hdmiSignal"`
-	HDMIError   string             `json:"hdmiError,omitempty"`
-	ScreenFound bool               `json:"screenFound"`
-	ScreenError string             `json:"screenError,omitempty"`
-	Similarity  *vision.Similarity `json:"similarity,omitempty"`
-	Summary     string             `json:"summary"`
-	At          time.Time          `json:"at"`
-}
-
-// Compare reports what the HDMI output and the built-in screen show.
-func (e *Eye) Compare(ctx context.Context) Comparison {
-	c := Comparison{At: time.Now()}
-	hdmi, herr := e.HDMI(ctx)
-	if herr != nil {
-		c.HDMIError = herr.Error()
-	} else {
-		c.HDMISignal = true
-	}
-	screen, serr := e.Screen()
-	if serr != nil {
-		c.ScreenError = serr.Error()
-	} else {
-		c.ScreenFound = true
-	}
-	switch {
-	case c.HDMISignal && c.ScreenFound:
-		s, err := vision.Compare(hdmi, screen)
-		if err != nil {
-			c.Summary = "comparison failed: " + err.Error()
-			break
-		}
-		c.Similarity = &s
-		switch s.Verdict {
-		case "same":
-			c.Summary = "The built-in screen shows the HDMI picture."
-		case "similar":
-			c.Summary = "The built-in screen looks like the HDMI picture (partly hidden or another frame)."
-		default:
-			c.Summary = "The built-in screen shows something else than the HDMI output (second display, firmware or boot screen on the panel only)."
-		}
-	case !c.HDMISignal && c.ScreenFound:
-		c.Summary = "No HDMI picture: use the webcam view of the built-in screen (firmware, boot menu and installers often show on the panel only)."
-	case c.HDMISignal && !c.ScreenFound:
-		c.Summary = "HDMI picture available; the screen is not found in the webcam picture."
-	default:
-		c.Summary = "No HDMI picture and no screen in the webcam picture."
-	}
-	return c
 }

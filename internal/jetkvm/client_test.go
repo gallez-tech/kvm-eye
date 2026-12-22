@@ -151,11 +151,39 @@ func TestEnsureMassStorageRestores(t *testing.T) {
 	// Already on: nothing to restore, no set call.
 	f.usb["mass_storage"] = true
 	f.calls = nil
-	restore, _ = c.EnsureMassStorage(ctx)
-	_ = restore(ctx)
+	restore, err = c.EnsureMassStorage(ctx)
+	if err != nil || restore != nil {
+		t.Fatal("expected no change", err)
+	}
 	for _, m := range f.calls {
 		if m == "setUsbDevices" {
 			t.Fatal("setUsbDevices called although mass storage was on")
 		}
+	}
+}
+
+func TestRPCFailures(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+	}{
+		{500, `{"message":"failed"}`}, {403, `{"result":null}`}, {200, `{}`}, {200, "invalid"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.code)
+			io.WriteString(w, tc.body)
+		}))
+		c := New(srv.URL, "")
+		if c.Unmount(t.Context()) == nil {
+			t.Errorf("accepted %d %s", tc.code, tc.body)
+		}
+		if _, err := c.MCPTools(t.Context()); err == nil {
+			t.Errorf("MCP accepted %d %s", tc.code, tc.body)
+		}
+		srv.Close()
+	}
+	_, c := setup(t)
+	if _, err := c.Call(t.Context(), "getDeviceID", make(chan int)); err == nil {
+		t.Fatal("ignored encoding failure")
 	}
 }

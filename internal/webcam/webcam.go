@@ -1,8 +1,9 @@
-// Package webcam captures MJPEG frames from a V4L2 camera (pure Go, go4vl)
+// Package webcam captures JPEG frames from V4L2, HTTP or VDO.Ninja
 // and keeps the latest frame for snapshots and MJPEG streams.
 package webcam
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,10 +17,11 @@ import (
 
 // Config selects the camera and its format.
 type Config struct {
-	Device string // /dev/video0
-	Width  int    // 1920
-	Height int    // 1080
-	FPS    int    // 30
+	Device string // /dev/video0, HTTP(S) URL or vdo:streamID
+	FFmpeg string
+	Width  int // 1920
+	Height int // 1080
+	FPS    int // 30
 }
 
 // Camera runs the capture loop and shares the latest JPEG frame.
@@ -43,7 +45,7 @@ func New(cfg Config, log *slog.Logger) *Camera {
 	if cfg.Width == 0 {
 		cfg.Width, cfg.Height = 1920, 1080
 	}
-	if cfg.FPS == 0 {
+	if cfg.FPS <= 0 {
 		cfg.FPS = 30
 	}
 	return &Camera{cfg: cfg, log: log, changed: make(chan struct{})}
@@ -59,7 +61,7 @@ func (c *Camera) Run(ctx context.Context) {
 		c.mu.Lock()
 		c.err = err
 		c.mu.Unlock()
-		c.log.Warn("webcam capture stopped, retrying", "device", c.cfg.Device, "err", err)
+		c.log.Warn("webcam capture stopped, retrying", "source", c.Kind(), "err", err)
 		select {
 		case <-ctx.Done():
 			return
@@ -69,6 +71,12 @@ func (c *Camera) Run(ctx context.Context) {
 }
 
 func (c *Camera) capture(ctx context.Context) error {
+	switch c.Kind() {
+	case "vdo":
+		return c.receiveVDO(ctx)
+	case "http":
+		return c.receiveHTTP(ctx)
+	}
 	dev, err := device.Open(c.cfg.Device,
 		device.WithPixFormat(v4l2.PixFormat{PixelFormat: v4l2.PixelFmtMJPEG, Width: uint32(c.cfg.Width), Height: uint32(c.cfg.Height)}),
 		device.WithFPS(uint32(c.cfg.FPS)),
@@ -94,16 +102,18 @@ func (c *Camera) capture(ctx context.Context) error {
 		if len(frame.Data) < 4 || frame.Data[0] != 0xFF || frame.Data[1] != 0xD8 {
 			continue // incomplete frame
 		}
-		buf := make([]byte, len(frame.Data))
-		copy(buf, frame.Data)
-		c.mu.Lock()
-		c.frame, c.at, c.err = buf, time.Now(), nil
-		c.seq++
-		close(c.changed)
-		c.changed = make(chan struct{})
-		c.mu.Unlock()
+		c.publish(bytes.Clone(frame.Data))
 	}
 	return ctx.Err()
+}
+
+func (c *Camera) publish(buf []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frame, c.at, c.err = buf, time.Now(), nil
+	c.seq++
+	close(c.changed)
+	c.changed = make(chan struct{})
 }
 
 // Frame returns the latest JPEG frame and its time.
@@ -124,9 +134,15 @@ func (c *Camera) Frame() ([]byte, time.Time, error) {
 
 // Next waits for a frame newer than seq and returns it with its sequence.
 func (c *Camera) Next(ctx context.Context, seq uint64) ([]byte, uint64, error) {
+	wait := 10 * time.Second
+	if seq == 0 && c.Kind() == "vdo" {
+		wait = 30 * time.Second
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	for {
 		c.mu.Lock()
-		if c.seq > seq && c.frame != nil {
+		if c.seq > seq && c.frame != nil && time.Since(c.at) <= 5*time.Second {
 			f, s := c.frame, c.seq
 			c.mu.Unlock()
 			return f, s, nil
@@ -137,8 +153,8 @@ func (c *Camera) Next(ctx context.Context, seq uint64) ([]byte, uint64, error) {
 		case <-ctx.Done():
 			return nil, seq, ctx.Err()
 		case <-ch:
-		case <-time.After(10 * time.Second):
-			return nil, seq, errors.New("webcam: no frame for 10 s")
+		case <-timer.C:
+			return nil, seq, fmt.Errorf("%s: no frame for %s", c.Kind(), wait)
 		}
 	}
 }

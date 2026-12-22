@@ -16,6 +16,7 @@ import "C"
 
 import (
 	"errors"
+	"fmt"
 	"unsafe"
 )
 
@@ -116,15 +117,38 @@ func takeBuf(b *C.kve_buf) ([]byte, error) {
 
 // Warp returns the quad of the frame, straightened to w x h.
 func Warp(jpeg []byte, q Quad, w, h, quality int) ([]byte, error) {
+	img, _, err := WarpCompare(jpeg, nil, q, w, h, quality)
+	return img, err
+}
+
+// WarpCompare compares the uncompressed warp against ref when supplied.
+// A zero quality skips JPEG output for report-only callers.
+func WarpCompare(jpeg, ref []byte, q Quad, w, h, quality int) ([]byte, *Similarity, error) {
 	p, n := cbytes(jpeg)
-	var pts [8]C.float
-	for i := 0; i < 4; i++ {
-		pts[2*i] = C.float(q.Points[i].X)
-		pts[2*i+1] = C.float(q.Points[i].Y)
-	}
+	rp, rn := cbytes(ref)
+	cq := toQuad(q)
 	var b C.kve_buf
-	C.kve_warp(p, n, &pts[0], C.int(w), C.int(h), C.int(quality), &b)
-	return takeBuf(&b)
+	var ncc, edge C.float
+	var msg [256]C.char
+	C.kve_warp(p, n, &cq.pts[0], C.int(w), C.int(h), C.int(quality), &b, rp, rn, &ncc, &edge, &msg[0])
+	var img []byte
+	if quality > 0 {
+		var err error
+		img, err = takeBuf(&b)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else if b.err[0] != 0 {
+		return nil, nil, errors.New(C.GoString(&b.err[0]))
+	}
+	if msg[0] != 0 {
+		return img, nil, fmt.Errorf("%w: %s", ErrComparison, C.GoString(&msg[0]))
+	}
+	if rp == nil {
+		return img, nil, nil
+	}
+	sim := newSimilarity(float64(ncc), float64(edge))
+	return img, &sim, nil
 }
 
 // Overlay draws the quad and the YOLO box over the frame.
