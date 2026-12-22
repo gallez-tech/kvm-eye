@@ -128,3 +128,46 @@ func TestComparisonAndStream(t *testing.T) {
 		}
 	}
 }
+
+func TestCalibrationLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	path := CalibrationPath(dir, "vdo:private-feed")
+	if path == CalibrationPath(dir, "/dev/video1") {
+		t.Fatal("camera collision")
+	}
+	cam := new(camera)
+	resize := func(w int) {
+		var buf bytes.Buffer
+		jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, w, 100)), nil)
+		cam.data = buf.Bytes()
+	}
+	resize(200)
+	fresh := func() *Eye { return New(cam, nil, Options{Calibration: path}, nil) }
+	pts := [4]vision.Point{{X: 1, Y: 1}, {X: 190, Y: 1}, {X: 190, Y: 99}, {X: 1, Y: 99}}
+	e := fresh()
+	e.Pin(pts)
+	restored := fresh()
+	restored.RestoreCalibration()
+	if q, _, p, _ := restored.Quad(); !p || q.Points != pts {
+		t.Fatal(q)
+	}
+	resize(300)
+	restored.RestoreCalibration()
+	if q, _, p, _ := restored.Quad(); p || q.Found {
+		t.Fatal("wrong resolution")
+	}
+	resize(200)
+	restored.RestoreCalibration()
+	restored.Unpin()
+	next := fresh()
+	next.RestoreCalibration()
+	if q, _, _, _ := next.Quad(); q.Found {
+		t.Fatal("manual corners resurrected")
+	}
+	next.setQuad(vision.Quad{Found: true, Method: "contour", Score: .98, Points: pts})
+	auto := fresh()
+	auto.RestoreCalibration()
+	if q, _, p, _ := auto.Quad(); p || !q.Found || q.Points != pts || q.Score != 0 {
+		t.Fatal(q)
+	}
+}

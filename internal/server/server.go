@@ -53,6 +53,7 @@ type Server struct {
 // Handler returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	displayRoutes(mux, s.Eye.Display)
 	ui, _ := fs.Sub(uiFS, "ui")
 	mux.Handle("GET /", http.FileServerFS(ui))
 

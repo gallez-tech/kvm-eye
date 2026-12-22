@@ -30,8 +30,9 @@ var Version = "dev"
 // JetKVM is unreachable they are left out.
 func New(ctx context.Context, e *eye.Eye, controls kvm.Controls, m *media.Manager, act *activity.Log, log *slog.Logger) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "kvm-eye", Version: Version}, &mcp.ServerOptions{
-		Instructions: "Use hdmi_screenshot for the configured KVM video and screen_view for the built-in panel. Compare checks whether they match. JetKVM tools use JetKVM screenshot pixels only.",
+		Instructions: "Use display_snapshot first. Use hdmi_screenshot for the configured KVM video and screen_view for the built-in panel. Compare checks whether they match. JetKVM tools use JetKVM screenshot pixels only.",
 	})
+	addDisplayTools(s, act, e.Display)
 	addLocal(s, act, "webcam_snapshot", "Photo from the webcam. With overlay, the detected screen is outlined in green and the YOLO box in orange.", func(ctx context.Context, a webcamArgs) (*mcp.CallToolResult, error) {
 		img, err := e.Webcam(a.Overlay == nil || *a.Overlay)
 		if err != nil {
@@ -58,19 +59,21 @@ func New(ctx context.Context, e *eye.Eye, controls kvm.Controls, m *media.Manage
 		return imageResult(img, "HDMI picture"), nil
 	})
 
-	addLocal(s, act, "compare", "Compare the HDMI output with the built-in screen seen by the webcam. Returns both pictures and a verdict.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
-		comparison := e.CompareImages(ctx)
-		j, _ := json.MarshalIndent(comparison.Report, "", "  ")
-		res := textResult(string(j))
-		if img := comparison.HDMI; img != nil {
-			res.Content = append(res.Content, &mcp.TextContent{Text: "HDMI:"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
-		}
-		if img := comparison.Screen; img != nil {
-			res.Content = append(res.Content, &mcp.TextContent{Text: "Webcam (built-in screen):"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
-		}
-		return res, nil
-	})
+	for _, name := range []string{"compare", "display_compare"} {
+		addLocal(s, act, name, "Compare the HDMI output with the built-in screen seen by the webcam. Returns both pictures and a verdict.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+			comparison := e.CompareImages(ctx)
+			j, _ := json.MarshalIndent(comparison.Report, "", "  ")
+			res := textResult(string(j))
+			if img := comparison.HDMI; img != nil {
+				res.Content = append(res.Content, &mcp.TextContent{Text: "HDMI:"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
+			}
+			if img := comparison.Screen; img != nil {
+				res.Content = append(res.Content, &mcp.TextContent{Text: "Webcam (built-in screen):"}, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
+			}
+			return res, nil
+		})
 
+	}
 	addLocal(s, act, "detect_screen", "Run the screen detector now (YOLO + OpenCV) on the latest webcam frame and return the corners.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
 		q, err := e.Detect()
 		if err != nil {

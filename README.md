@@ -67,6 +67,66 @@ printf '%s\n' 'jk_...' > ~/.config/kvm-eye/jetkvm.token && chmod 600 ~/.config/k
 
 For V4L2, the user that runs kvm-eye needs access to the camera (group `video`).
 
+## Display monitoring (v0.2)
+
+```sh
+kvm-eye serve -jetkvm 192.168.1.50 -webcam /dev/video0 -history 2m
+kvm-eye snapshot -jetkvm 192.168.1.50 display selected.jpg
+```
+
+The **Selected display** menu changes the source shared by the web UI,
+HTTP clients and MCP sessions in this process. It leaves keyboard and
+pointer routing alone. Use `auto`, `hdmi`, `screen` (straightened panel)
+or `webcam` (raw camera). Restarting restores automatic selection.
+
+Auto prefers the KVM picture. It switches to a lit panel if KVM video
+is black or absent, and can fall back to the raw webcam when neither
+processed view is available. If the two displays differ, the MCP snapshot
+includes both images, primary first. Five seconds of static KVM video and
+at least three changes on a differing panel suggest a frozen feed, so the
+panel takes priority. This heuristic can also match independent desktops.
+When neither feed is live, MCP can return the last image marked `stale`
+with its original capture time. HTTP snapshots return 503 in that case.
+Waits and history ignore stale frames.
+
+### Wait for a change
+
+```sh
+curl -X POST http://127.0.0.1:8090/api/display/wait/change \
+  -H 'Content-Type: application/json' \
+  -d '{"threshold":0.15,"stable_for_ms":500,"timeout":60}'
+```
+
+Clients share one sampler that targets two observations per second while
+requested. The monitor compares a 64 by 36 grid of RGB patches with a
+24-level noise tolerance per channel. A threshold of 0.15 means 15% of
+patches changed from the initial live picture. Source switches also count.
+A change must persist through the requested stable interval. Stable waits
+compare against the start of the quiet period. Default threshold is 0.025,
+timeout 30 seconds (maximum 300), stable wait 1000 ms, other waits 0 ms.
+Black means fewer than 1% of patches exceed 22 in any channel. Very brief
+events and small edits may be missed. These checks do not infer OS readiness.
+
+### History and calibration
+
+History is off by default. Set `-history 30s` or `-history 2m` to sample
+continuously and show **Recent screen changes**. The process retains
+keyframes in memory up to the configured duration, 600 entries or 64 MiB
+of JPEGs, whichever limit is reached first. Repeated frames extend the
+last-seen time (`at`) without replacing the original `captured_at`.
+Anyone with API access can see retained screens. MCP activity logging
+is separate and may retain images even when history is off.
+
+Manual corners and automatic estimates are saved as private JSON files
+under `$XDG_STATE_HOME/kvm-eye/calibration` (default
+`~/.local/state/kvm-eye/calibration`). The filename hashes the camera
+identifier. No image or viewer URL is stored. Restoration requires matching
+frame dimensions and a valid convex quadrilateral. Automatic estimates are
+provisional. Manual pins survive restarts until **Automatic** is selected.
+Recalibrate if the camera moves. Set `-calibration-dir` or
+`KVM_EYE_CALIBRATION_DIR` to change the directory, or pass
+`-calibration-dir ''` to disable persistence.
+
 ## Mixing video, input and webcams
 
 The KVM video, keyboard/mouse controller and panel camera can come from
@@ -177,6 +237,12 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 
 | Tool | Does |
 |---|---|
+| `display_snapshot`, `display_status` | Selected image(s) and metadata, or metadata alone. |
+| `display_select` | Set the shared `source` to auto, hdmi, screen or webcam. |
+| `display_compare` | Alias for `compare`. |
+| `wait_for_screen_change`, `wait_for_stable_screen` | Return matching images with optional `threshold`, `stable_for_ms` and `timeout`. |
+| `wait_for_hdmi`, `wait_for_black_screen` | Wait for KVM signal or a black selected image. |
+| `get_screen_history` | Last `seconds` of keyframes, oldest first. `max_frames` defaults to 6, maximum 12. |
 | `hdmi_screenshot` | Selected KVM video frame or region. |
 | `screen_view` | The built-in screen from the webcam, straightened to 1280x720. |
 | `webcam_snapshot` | Webcam photo, with the detection drawn over it. |
@@ -192,6 +258,10 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 
 | Endpoint | |
 |---|---|
+| `GET /api/display`, `POST /api/display` | Read display status or select with `{"source":"auto"}`. |
+| `GET /snap/display.jpg` | Live JPEG, or `?alternate=1` for the other display. |
+| `POST /api/display/wait/{change,stable,black,hdmi}` | JSON wait options. Returns metadata or HTTP 408 on timeout. |
+| `GET /api/history`, `GET /api/history/{id}` | Metadata with optional `seconds` and `max_frames`, or a JPEG by ID. Supports `?alternate=1`. |
 | `GET /api/status` | Source types, capabilities, optional JetKVM state, webcam and detected screen. |
 | `GET /snap/{hdmi,webcam,screen}.jpg` | Pictures (`webcam.jpg?overlay=0` for the raw frame, `hdmi.jpg?region=x,y,w,h`). |
 | `GET /stream/{hdmi,webcam,screen}.mjpg` | MJPEG streams (`?fps=`). |

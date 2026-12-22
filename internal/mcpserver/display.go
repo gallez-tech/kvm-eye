@@ -1,0 +1,89 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/gallez-tech/kvm-eye/internal/activity"
+	"github.com/gallez-tech/kvm-eye/internal/display"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type selectArgs struct {
+	Source string `json:"source" jsonschema:"auto, hdmi, screen or webcam. Shared until changed or restarted."`
+}
+
+type historyArgs struct {
+	Seconds       int  `json:"seconds,omitempty" jsonschema:"Look back this many seconds. Default all retained frames."`
+	MaxFrames     int  `json:"max_frames,omitempty" jsonschema:"Most recent keyframes to return (default 6; maximum 12)."`
+	KeyframesOnly bool `json:"keyframes_only,omitempty" jsonschema:"History always stores distinct keyframes."`
+}
+
+func displayResult(frames ...display.Frame) *mcp.CallToolResult {
+	res := &mcp.CallToolResult{}
+	for _, f := range frames {
+		data, _ := json.Marshal(f)
+		res.Content = append(res.Content, &mcp.TextContent{Text: string(data)})
+		if f.Image != nil {
+			res.Content = append(res.Content, &mcp.ImageContent{Data: f.Image, MIMEType: "image/jpeg"})
+		}
+		if f.Other != nil {
+			res.Content = append(res.Content, &mcp.ImageContent{Data: f.Other, MIMEType: "image/jpeg"})
+		}
+	}
+	return res
+}
+
+func addDisplayTools(s *mcp.Server, act *activity.Log, m *display.Monitor) {
+	addLocal(s, act, "display_snapshot", "Selected display and source metadata. A second image shows a differing display. Never act on stale images.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+		f, err := m.Current(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if f.Image == nil {
+			return nil, errors.New(f.Reason)
+		}
+		return displayResult(f), nil
+	})
+	addLocal(s, act, "display_status", "Selected source, availability, change fraction and stable time without images.", func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
+		f, err := m.Current(ctx)
+		if err != nil {
+			return nil, err
+		}
+		data, _ := json.Marshal(f)
+		return textResult(string(data)), nil
+	})
+	addLocal(s, act, "display_select", "Set the shared display source. Does not change input routing.", func(ctx context.Context, a selectArgs) (*mcp.CallToolResult, error) {
+		if err := m.Select(a.Source); err != nil {
+			return nil, err
+		}
+		return textResult("display selection: " + a.Source), nil
+	})
+	for name, event := range map[string]string{"wait_for_screen_change": "change", "wait_for_stable_screen": "stable", "wait_for_hdmi": "hdmi", "wait_for_black_screen": "black"} {
+		addLocal(s, act, name, fmt.Sprintf("Wait for %s on the display monitor. Returns the matching frame. Timeout is in seconds.", event), func(ctx context.Context, a display.WaitOptions) (*mcp.CallToolResult, error) {
+			f, err := m.Wait(ctx, event, a)
+			if err != nil {
+				return nil, err
+			}
+			return displayResult(f), nil
+		})
+	}
+	addLocal(s, act, "get_screen_history", "Return retained keyframes oldest first. Enable with -history 2m.", func(ctx context.Context, a historyArgs) (*mcp.CallToolResult, error) {
+		if !m.Enabled() {
+			return nil, errors.New("history disabled; start with -history 2m")
+		}
+		if a.Seconds < 0 || a.MaxFrames < 0 || a.MaxFrames > 12 {
+			return nil, errors.New("invalid history range")
+		}
+		if a.MaxFrames == 0 {
+			a.MaxFrames = 6
+		}
+		frames := m.History(a.Seconds, a.MaxFrames)
+		if len(frames) == 0 {
+			return textResult("no retained frames in range"), nil
+		}
+		return displayResult(frames...), nil
+	})
+}

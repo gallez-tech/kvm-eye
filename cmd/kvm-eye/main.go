@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,13 +39,15 @@ const usage = `kvm-eye: JetKVM + webcam screen view, comparison and MCP server.
 Usage:
   kvm-eye serve    [flags]   web UI, streams, JSON API and MCP (Streamable HTTP at /mcp)
   kvm-eye mcp      [flags]   MCP server on stdin/stdout
-  kvm-eye snapshot [flags] hdmi|webcam|screen|overlay FILE.jpg
+  kvm-eye snapshot [flags] display|hdmi|webcam|screen|overlay FILE.jpg
   kvm-eye version
 
 Flags (also from the environment):
 `
 
 type config struct {
+	calibrationDir                                           string
+	history                                                  time.Duration
 	video, input, ffmpeg                                     string
 	maxUploadBytes                                           int64
 	listen, jetkvm, tokenFile, authFile, device, size, model string
@@ -64,6 +67,9 @@ func flags(name string) (*flag.FlagSet, *config) {
 	c := &config{}
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	home, _ := os.UserHomeDir()
+	state := env("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	fs.StringVar(&c.calibrationDir, "calibration-dir", env("KVM_EYE_CALIBRATION_DIR", filepath.Join(state, "kvm-eye", "calibration")), "camera calibration directory (empty disables persistence)")
+	fs.DurationVar(&c.history, "history", 0, "retain changed display frames in memory, e.g. 2m (default disabled)")
 	fs.Int64Var(&c.maxUploadBytes, "max-upload-bytes", server.DefaultMaxUploadBytes, "maximum HTTP upload body size in bytes")
 	fs.StringVar(&c.listen, "listen", env("KVM_EYE_LISTEN", "127.0.0.1:8090"), "HTTP address (KVM_EYE_LISTEN)")
 	fs.StringVar(&c.video, "kvm-video", env("KVM_EYE_KVM_VIDEO", ""), "KVM video: V4L2 path, JPEG/MJPEG URL, VDO.Ninja viewer link, or none (default JetKVM)")
@@ -103,6 +109,10 @@ func main() {
 	}
 	fs, c := flags(cmd)
 	_ = fs.Parse(os.Args[2:])
+	if c.history < 0 {
+		fmt.Fprintln(os.Stderr, "history must be nonnegative")
+		os.Exit(2)
+	}
 	level := slog.LevelInfo
 	if c.debug {
 		level = slog.LevelDebug
@@ -167,6 +177,7 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 		}
 		return f, nil
 	}
+	displayOnly := cmd == "snapshot" && len(args) > 0 && args[0] == "display"
 	hdmiOnly := cmd == "snapshot" && len(args) > 0 && args[0] == "hdmi"
 	if !hdmiOnly && !c.noWebcam && c.device != "" {
 		f, err := start(c.device)
@@ -179,7 +190,7 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 	if c.video == "none" {
 		video = nil
 		videoKind = ""
-	} else if c.video != "" && (cmd != "snapshot" || hdmiOnly) {
+	} else if c.video != "" && (cmd != "snapshot" || hdmiOnly || displayOnly) {
 		f, err := start(c.video)
 		if err != nil {
 			log.Error("KVM video", "err", err)
@@ -203,7 +214,7 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 			model = ""
 		}
 	}
-	e := eye.New(cam, video, eye.Options{Model: model, MinConf: c.minConf}, log)
+	e := eye.New(cam, video, eye.Options{Model: model, MinConf: c.minConf, History: c.history, Calibration: eye.CalibrationPath(c.calibrationDir, c.device)}, log)
 	act := activity.New(300, 60)
 	var mm *media.Manager
 	if jet != nil {
@@ -272,13 +283,13 @@ func (c *config) kvmClient() (*jetkvm.Client, error) {
 
 func snapshot(ctx context.Context, args []string, e *eye.Eye) int {
 	if len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: kvm-eye snapshot [flags] hdmi|webcam|screen|overlay FILE.jpg")
+		fmt.Fprintln(os.Stderr, "usage: kvm-eye snapshot [flags] display|hdmi|webcam|screen|overlay FILE.jpg")
 		return 2
 	}
 	what, file := args[0], args[1]
 	var img []byte
 	var err error
-	if what != "hdmi" {
+	if what != "hdmi" && what != "display" {
 		if e.Cam == nil {
 			fmt.Fprintln(os.Stderr, "no webcam")
 			return 1
@@ -292,15 +303,46 @@ func snapshot(ctx context.Context, args []string, e *eye.Eye) int {
 		}
 		// Let the exposure settle.
 		time.Sleep(700 * time.Millisecond)
+		e.RestoreCalibration()
 	}
 	switch what {
+	case "display":
+		if e.Cam == nil && !e.HasVideo() {
+			fmt.Fprintln(os.Stderr, "no video source")
+			return 1
+		}
+		wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		go e.Run(wait)
+		for {
+			f, frameErr := e.Display.Current(wait)
+			if frameErr != nil {
+				err = frameErr
+				break
+			}
+			if f.Live {
+				img = f.Image
+				fmt.Fprintln(os.Stderr, "selected", f.Source)
+				break
+			}
+			select {
+			case <-wait.Done():
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
 	case "hdmi":
 		img, err = e.HDMI(ctx)
 	case "webcam":
 		img, err = e.Webcam(false)
 	case "overlay", "screen":
-		var q vision.Quad
-		if q, err = e.Detect(); err == nil {
+		q, _, pinned, _ := e.Quad()
+		if !pinned {
+			detected, detectErr := e.Detect()
+			if detected.Found || !q.Found {
+				q, err = detected, detectErr
+			}
+		}
+		if err == nil {
 			fmt.Fprintf(os.Stderr, "screen found=%v method=%s score=%.2f\n", q.Found, q.Method, q.Score)
 			if what == "overlay" {
 				img, err = e.Webcam(true)

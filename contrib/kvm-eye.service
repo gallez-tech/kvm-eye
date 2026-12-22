@@ -8,6 +8,8 @@ Wants=network-online.target
 
 [Service]
 User=kvm-eye
+StateDirectory=kvm-eye
+Environment=KVM_EYE_CALIBRATION_DIR=/var/lib/kvm-eye/calibration
 SupplementaryGroups=video
 Environment=KVM_EYE_JETKVM=192.168.1.50
 Environment=KVM_EYE_LISTEN=127.0.0.1:8090

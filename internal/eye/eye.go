@@ -11,11 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gallez-tech/kvm-eye/internal/display"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
 )
 
 // Options tune the screen tracking.
 type Options struct {
+	History     time.Duration
+	Calibration string
 	Model       string        // YOLO ONNX path, "" for OpenCV only
 	MinConf     float64       // YOLO minimum confidence (0.25)
 	Interval    time.Duration // detection period (1 s)
@@ -26,7 +29,9 @@ type Options struct {
 
 // Eye is safe for concurrent use.
 type Eye struct {
-	Cam FrameSource // may be nil
+	Display     *display.Monitor
+	calibration calibrationState
+	Cam         FrameSource // may be nil
 
 	opts Options
 	log  *slog.Logger
@@ -60,11 +65,13 @@ func New(cam FrameSource, video ScreenshotSource, opts Options, log *slog.Logger
 	}
 	e := &Eye{Cam: cam, opts: opts, log: log}
 	e.hdmi.source = video
+	e.Display = display.New(e.captureDisplay, opts.History)
 	return e
 }
 
 // Run detects the screen periodically until ctx ends.
 func (e *Eye) Run(ctx context.Context) {
+	go e.Display.Run(ctx)
 	if e.Cam == nil || !vision.Available {
 		return
 	}
@@ -78,6 +85,7 @@ func (e *Eye) Run(ctx context.Context) {
 		case <-t.C:
 		}
 		n++
+		e.RestoreCalibration()
 		e.mu.Lock()
 		pinned := e.pinned
 		e.mu.Unlock()
@@ -156,6 +164,7 @@ func (e *Eye) setQuad(q vision.Quad) {
 		}
 	}
 	e.quad, e.quadAt, e.lastErr = q, time.Now(), ""
+	e.saveCalibration()
 }
 
 // Pin sets the corners by hand (webcam pixels) and stops automatic tracking.
@@ -164,11 +173,13 @@ func (e *Eye) Pin(pts [4]vision.Point) {
 	defer e.mu.Unlock()
 	e.quad = vision.Quad{Found: true, Points: pts, Score: 1, Method: "manual"}
 	e.quadAt, e.pinned, e.lastErr = time.Now(), true, ""
+	e.saveCalibration()
 }
 
 // Unpin returns to automatic tracking.
 func (e *Eye) Unpin() {
 	e.mu.Lock()
+	e.clearCalibration()
 	if e.pinned {
 		e.quad = vision.Quad{}
 		e.quadAt = time.Time{}

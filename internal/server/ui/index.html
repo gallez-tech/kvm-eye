@@ -68,6 +68,11 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 .act img { width: 96px; border-radius: 4px; cursor: zoom-in; display: block; }
 #agentBanner { display: none; background: var(--accent); color: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 600; }
 #agentBanner.on { display: block; }
+#historyPanel summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
+#historyStrip { display: flex; overflow-x: auto; gap: 8px; padding: 8px 0; }
+#historyStrip button { font-size: 12px; text-align: left; }
+#historyStrip img { display: block; width: 168px; height: 96px; object-fit: contain; background: black; margin-bottom: 4px; }
+button:disabled { opacity: .5; cursor: default; }
 #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; place-items: center; z-index: 20; cursor: zoom-out; }
 #lightbox.on { display: grid; }
 #lightbox img { max-width: 95vw; max-height: 90vh; border-radius: 6px; }
@@ -81,6 +86,25 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
   <a id="kvmlink" class="muted" target="_blank" rel="noopener">JetKVM web UI</a>
 </header>
 <main>
+  <div class="panel">
+    <div class="row">
+      <label for="displayMode"><b>Selected display</b></label>
+      <select id="displayMode">
+        <option value="auto">Automatic</option>
+        <option value="hdmi">KVM video</option>
+        <option value="screen">Built-in screen</option>
+        <option value="webcam">Raw webcam</option>
+      </select>
+      <span class="chip" id="displayState">Waiting for picture</span>
+      <span id="displayWhy" class="muted"></span>
+      <button id="displayOpen">View snapshot</button>
+      <button id="otherOpen" hidden>View other display</button>
+    </div>
+    <details id="historyPanel" hidden>
+      <summary>Recent screen changes</summary>
+      <div id="historyStrip"></div>
+    </details>
+  </div>
   <div class="panel" id="compare"><b>Comparison</b><span id="cmpSummary" class="muted">…</span><span class="score" id="cmpScore"></span></div>
 
   <div class="panel" id="activity">
@@ -289,6 +313,71 @@ async function refreshCompare() {
   } catch (e) { $("cmpSummary").textContent = e.message; }
 }
 setInterval(refreshCompare, 6000); refreshCompare();
+
+// Display selection is shared with MCP and does not redirect input.
+const mode = $("displayMode");
+const labels = {hdmi:"KVM video", screen:"Built-in screen", webcam:"Webcam"};
+function openSnapshot(url) {
+  $("lightbox").querySelector("img").src = url;
+  $("lightbox").classList.add("on");
+}
+$("displayOpen").onclick = () => openSnapshot("/snap/display.jpg?t=" + Date.now());
+$("otherOpen").onclick = () => openSnapshot("/snap/display.jpg?alternate=1&t=" + Date.now());
+mode.onchange = async () => {
+  mode.disabled = true;
+  try { await api("/api/display", {json:{source:mode.value}}); }
+  catch(e) { toast(e.message, true); }
+  finally { mode.disabled = false; }
+  refreshDisplay();
+};
+let refreshID = 0;
+async function refreshDisplay() {
+  const id = ++refreshID;
+  try {
+    const f = await api("/api/display");
+    if (id !== refreshID || mode.disabled) return;
+    if (document.activeElement !== mode) mode.value = f.mode;
+    const live = f.live;
+    $("displayOpen").disabled = !live;
+    $("otherOpen").hidden = !f.alternate;
+    $("displayState").textContent = !live ? (f.stale ? "Stale" : "Unavailable") :
+      labels[f.source] + (f.black ? " · black" : " · stable " + (f.stable_ms / 1000).toFixed(1) + "s");
+    $("displayWhy").textContent = f.reason;
+  } catch(e) { $("displayWhy").textContent = e.message; }
+}
+async function refreshHistory() {
+  try {
+    const panel = $("historyPanel");
+    const data = await api("/api/history?max_frames=12");
+    panel.hidden = !data.enabled;
+    if (!panel.open) return;
+    const strip = $("historyStrip");
+    const frames = data.frames.reverse();
+    const ids = frames.map(f => f.id).join(",");
+    if (strip.dataset.ids === ids) return;
+    strip.dataset.ids = ids;
+    strip.replaceChildren();
+    if (!frames.length) strip.textContent = "Waiting for a live picture";
+    for (const f of frames) {
+      for (const source of [f.source, f.alternate].filter(Boolean)) {
+        const button = document.createElement("button"), img = new Image();
+        img.src = "/api/history/" + f.id + (source === f.source ? "" : "?alternate=1");
+        img.alt = labels[source];
+        button.append(img, new Date(f.at).toLocaleTimeString() + " · " + labels[source]);
+        button.onclick = () => openSnapshot(img.src);
+        strip.append(button);
+      }
+    }
+  } catch(e) { $("historyStrip").textContent = e.message; }
+}
+$("historyPanel").ontoggle = refreshHistory;
+refreshHistory();
+refreshDisplay();
+setInterval(() => {
+  if (document.hidden) return;
+  refreshDisplay();
+  if ($("historyPanel").open) refreshHistory();
+}, 2000);
 
 // Keyboard: KeyboardEvent.code -> HID usage.
 const HID = (() => {

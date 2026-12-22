@@ -1,8 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gallez-tech/kvm-eye/internal/activity"
+	"github.com/gallez-tech/kvm-eye/internal/display"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 	"github.com/gallez-tech/kvm-eye/internal/media"
@@ -101,4 +106,38 @@ func TestVideoWithoutController(t *testing.T) {
 			t.Fatal(path, w.Code)
 		}
 	}
+}
+
+func TestDisplayRoutes(t *testing.T) {
+	var buf bytes.Buffer
+	jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 64, 36)), nil)
+	m := display.New(func(context.Context) display.Input { return display.Input{HDMI: buf.Bytes()} }, time.Minute)
+	go m.Run(t.Context())
+	mux := http.NewServeMux()
+	displayRoutes(mux, m)
+	request := func(method, path, body string, want int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(t.Context())
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s gave %d: %s", path, w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	request("POST", "/api/display", `{"source":"nope"}`, 400)
+	request("POST", "/api/display", `{"source":"hdmi"}`, 200)
+	request("POST", "/api/display/wait/black", `{"timeout":2}`, 200)
+	request("POST", "/api/display/wait/change", `{"threshold":3}`, 400)
+	if !bytes.Equal(request("GET", "/snap/display.jpg", "", 200), buf.Bytes()) {
+		t.Fatal("wrong JPEG")
+	}
+	var h struct{ Frames []display.Frame }
+	if err := json.Unmarshal(request("GET", "/api/history", "", 200), &h); err != nil || len(h.Frames) != 1 {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(request("GET", fmt.Sprintf("/api/history/%d", h.Frames[0].ID), "", 200), buf.Bytes()) {
+		t.Fatal("wrong history JPEG")
+	}
+	request("GET", "/api/history/0", "", 404)
 }
