@@ -15,7 +15,7 @@ func testMonitor(t *testing.T, path string) *Monitor {
 	if m.j == nil {
 		t.Fatal("database unavailable")
 	}
-	t.Cleanup(func() { m.j.db.Close() })
+	t.Cleanup(func() { m.j.close() })
 	return m
 }
 func observe(m *Monitor, txt, tcp, ssh string) {
@@ -71,7 +71,7 @@ func TestJournalRestartAndExpiry(t *testing.T) {
 	observe(m, "GNU GRUB", "disabled", "disabled")
 	observe(m, "login:", "disabled", "disabled")
 	m.Watch(false)
-	m.j.db.Close()
+	m.j.close()
 	st, err := os.Stat(path)
 	if err != nil || st.Mode().Perm() != 0600 {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestJournalRestartAndExpiry(t *testing.T) {
 	if rows, err = n.Events("", false); err != nil || len(rows) > 0 {
 		t.Fatal("expiry failed", err)
 	}
-	n.j.db.Close()
+	n.j.close()
 	os.Chmod(path, 0644)
 	if bad := New(Config{Path: path}); bad.Status().Storage != "unavailable" {
 		t.Fatal("unsafe database accepted")
@@ -117,7 +117,8 @@ func TestWaitStopAndStaleSample(t *testing.T) {
 	if !m.Status().Watching {
 		t.Fatal("stale observation")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	defer cancel()
 	if _, err := m.Wait(ctx, 10); err == nil {
 		t.Fatal("ignored cancellation")
@@ -139,7 +140,7 @@ func TestEntryAndPayloadLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := db.QueryRow("SELECT count(*) FROM events").Scan(&count); err != nil || count != 2000 {
+	if err := db.QueryRow("SELECT count(*) FROM events").Scan(&count); err != nil || count != 1000 {
 		t.Fatal(count, err)
 	}
 	if err := m.j.add("", "screen", "", "", make([]byte, 8<<20+1)); err != nil {
@@ -148,5 +149,23 @@ func TestEntryAndPayloadLimits(t *testing.T) {
 	events, err := m.Events("", false)
 	if err != nil || len(events) != 100 || events[0].Image {
 		t.Fatal("oversized image retained or unbounded results", err)
+	}
+}
+
+func TestTransientAndCompletedWatch(t *testing.T) {
+	m := testMonitor(t, "")
+	start := m.Watch(true)
+	observe(m, "", "unreachable", "unknown")
+	observe(m, "", "open", "available")
+	if m.Status().Ready {
+		t.Fatal("one failed probe ended watch")
+	}
+	for range 3 {
+		observe(m, "", "unreachable", "unknown")
+	}
+	observe(m, "", "open", "available")
+	h, err := m.Wait(t.Context(), 1)
+	if err != nil || !h.Ready || h.Session != start.Session {
+		t.Fatal(h, err)
 	}
 }

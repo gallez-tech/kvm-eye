@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gallez-tech/kvm-eye/internal/activity"
@@ -57,6 +58,9 @@ type Monitor struct {
 	seenBoot, sshDown bool
 	cycles            int
 	lastBoot          string
+	failures          int
+	snapshot          atomic.Pointer[Health]
+	lastBackground    time.Time
 }
 
 func New(c Config) *Monitor {
@@ -75,14 +79,13 @@ func New(c Config) *Monitor {
 			m.h.LastReady = time.UnixMilli(ms).UTC()
 		}
 	}
+	m.publish()
 	return m
 }
 
-func (m *Monitor) Status() Health {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.h
-}
+// Dashboard reads never wait behind SQLite writes.
+func (m *Monitor) publish()       { h := m.h; m.snapshot.Store(&h) }
+func (m *Monitor) Status() Health { return *m.snapshot.Load() }
 
 // Configuration records only public profile metadata, never connections.
 func (m *Monitor) Configuration(metadata string) {
@@ -91,6 +94,7 @@ func (m *Monitor) Configuration(metadata string) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.publish()
 	m.record("configuration", "Machine settings", metadata, nil)
 }
 
@@ -110,7 +114,9 @@ func (m *Monitor) record(kind, detail, text string, img []byte) {
 func (m *Monitor) Watch(start bool) Health {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.publish()
 	if start && !m.h.Watching {
+		m.failures = 0
 		m.h.Session = rand.Text()
 		m.h.Started = time.Now()
 		m.h.Ended = time.Time{}
@@ -151,7 +157,7 @@ func (m *Monitor) Wait(ctx context.Context, seconds int) (Health, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
 	h := m.Status()
-	if !h.Watching {
+	if h.Session == "" {
 		h = m.Watch(true)
 	}
 	tick := time.NewTicker(250 * time.Millisecond)
@@ -166,6 +172,10 @@ func (m *Monitor) Wait(ctx context.Context, seconds int) (Health, error) {
 		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				s.Outcome = "waiting"
+				return s, nil
+			}
 			return s, ctx.Err()
 		case <-tick.C:
 		}
@@ -220,25 +230,38 @@ func (m *Monitor) sample(parent context.Context) {
 	defer cancel()
 	prev := m.Status()
 	h := prev
-	h.Power = "unknown"
-	if m.cfg.Jet != nil {
-		t, stop := context.WithTimeout(ctx, time.Second)
-		data, err := m.cfg.Jet.Call(t, "getATXState", nil)
-		stop()
-		var state struct {
-			Power *bool `json:"power"`
-		}
-		if err == nil && json.Unmarshal(data, &state) == nil && state.Power != nil {
-			h.Power = "off"
-			if *state.Power {
-				h.Power = "on"
+	var wg sync.WaitGroup
+	// Network timeouts must not consume the OCR budget.
+	wg.Go(func() {
+		h.Power = "unknown"
+		if m.cfg.Jet != nil {
+			t, stop := context.WithTimeout(ctx, time.Second)
+			data, err := m.cfg.Jet.Call(t, "getATXState", nil)
+			stop()
+			var state struct {
+				Power *bool `json:"power"`
+			}
+			if err == nil && json.Unmarshal(data, &state) == nil && state.Power != nil {
+				h.Power = "off"
+				if *state.Power {
+					h.Power = "on"
+				}
 			}
 		}
-	}
-	h.TCP, h.SSH, h.LatencyMS = probe(ctx, m.cfg.Host)
+	})
+	wg.Go(func() {
+		if prev.Watching {
+			h.TCP, h.SSH, h.LatencyMS = probe(ctx, m.cfg.Host)
+		} else if m.cfg.Host != "" {
+			h.TCP, h.SSH, h.LatencyMS = "idle", "idle", 0
+		} else {
+			h.TCP, h.SSH = "disabled", "disabled"
+		}
+	})
 	h.Video = "disabled"
 	var f display.Frame
 	var text string
+	retry := false
 	var hash [32]byte
 	if m.cfg.Display != nil {
 		h.Video = "no signal"
@@ -254,15 +277,29 @@ func (m *Monitor) sample(parent context.Context) {
 			hash = sha256.Sum256(f.Image)
 			m.mu.Lock()
 			changed := hash != m.last
+			if !prev.Watching && (!m.lastBackground.IsZero() && (time.Since(m.lastBackground) < time.Minute || f.Change < 0.025 && time.Since(m.lastBackground) < 5*time.Minute)) {
+				changed = false
+				f.Image = nil
+				hash = m.last
+			}
 			m.mu.Unlock()
 			if changed && (prev.Watching || m.cfg.Path != "") && !f.Black && m.cfg.OCR != nil && m.cfg.OCR.Available {
-				if doc, err := m.cfg.OCR.Read(ctx, f.Image, nil); err == nil {
+				ocrCtx, stop := context.WithTimeout(parent, 6*time.Second)
+				doc, err := m.cfg.OCR.Read(ocrCtx, f.Image, nil)
+				stop()
+				if err == nil {
 					text = doc.Text
+				} else {
+					retry = true
 				}
 			}
 		} else {
 			f.Image = nil
 		}
+	}
+	wg.Wait()
+	if retry {
+		hash = [32]byte{}
 	}
 	if parent.Err() != nil {
 		return
@@ -273,6 +310,7 @@ func (m *Monitor) sample(parent context.Context) {
 func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.publish()
 	old := m.h
 	if old.Session != h.Session || old.Watching != h.Watching {
 		return
@@ -286,6 +324,9 @@ func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte) {
 	stage := classify(text)
 	if hash != m.last && len(img) > 0 && (h.Watching || m.cfg.Path != "") {
 		m.record("screen", stage, text, img)
+		if !h.Watching && hash != ([32]byte{}) {
+			m.lastBackground = h.At
+		}
 	}
 	m.last = hash
 	if !h.Watching {
@@ -294,9 +335,6 @@ func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte) {
 	if old.Video != "unknown" && old.Video != "disabled" && old.Video != "no signal" && h.Video == "no signal" {
 		m.seenBoot = true
 		m.h.Stage = "signal lost"
-	}
-	if h.TCP == "unreachable" {
-		m.sshDown = true
 	}
 	if stage != "" && stage != h.Stage {
 		if stage == "firmware" || stage == "bootloader" || stage == "kernel" {
@@ -308,6 +346,14 @@ func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte) {
 		}
 		m.h.Stage = stage
 		m.record("stage", stage, "", nil)
+	}
+	if h.TCP == "unreachable" {
+		m.failures++
+		if m.failures >= 3 || m.seenBoot || h.Power == "off" {
+			m.sshDown = true
+		}
+	} else {
+		m.failures = 0
 	}
 	if m.cycles >= 2 {
 		m.finish("possible boot loop")
@@ -331,7 +377,7 @@ func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte) {
 
 func (m *Monitor) Run(ctx context.Context) {
 	if m.j != nil {
-		defer m.j.db.Close()
+		defer m.j.close()
 	}
 	var events <-chan activity.Event
 	if m.cfg.Activity != nil && m.cfg.Path != "" {
@@ -349,6 +395,7 @@ func (m *Monitor) Run(ctx context.Context) {
 			m.mu.Lock()
 			if m.h.Watching {
 				m.finish("interrupted")
+				m.publish()
 			}
 			m.mu.Unlock()
 			return

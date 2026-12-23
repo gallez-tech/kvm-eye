@@ -72,6 +72,12 @@ func (s Store) load(recoverProfiles bool) (Inventory, error) {
 	}
 	seen := map[string]bool{}
 	for _, i := range f.Machines {
+		if i.ArchiveRef != "" {
+			if !revisionPattern.MatchString(i.ArchiveRef) || seen["archive:"+i.ArchiveRef] {
+				return nil, errors.New("invalid or duplicate archive reference")
+			}
+			seen["archive:"+i.ArchiveRef] = true
+		}
 		if !idPattern.MatchString(i.ID) || !revisionPattern.MatchString(i.Revision) || seen[i.Revision] || inv[i.ID].ID != "" {
 			return nil, errors.New("invalid or duplicate machine revision or ID")
 		}
@@ -88,7 +94,7 @@ func (s Store) load(recoverProfiles bool) (Inventory, error) {
 			if !recoverProfiles {
 				return nil, fmt.Errorf("machine %q: %w", i.ID, err)
 			}
-			p.Connections = Connections{}
+			p.Connections = Connections{ArchiveID: i.ArchiveRef}
 			p.Broken = true
 		}
 		inv[i.ID] = p

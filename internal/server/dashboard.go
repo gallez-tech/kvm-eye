@@ -298,9 +298,7 @@ func (d *Dashboard) editMachine(w http.ResponseWriter, r *http.Request) {
 // Keep the original console revision valid only while its devices and
 // permissions are unchanged. Inventory revisions still guard concurrent edits.
 func compatible(old, next machines.Profile) bool {
-	if old.Name == next.Name && old.Settings.UploadMiB == next.Settings.UploadMiB {
-		return false
-	}
+
 	old.Revision, old.Name, old.Settings.UploadMiB = next.Revision, next.Name, next.Settings.UploadMiB
 	return old == next
 }

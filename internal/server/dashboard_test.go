@@ -69,6 +69,9 @@ func saveMachine(t *testing.T, h http.Handler, id, revision string) machines.Inf
 		method, path, status = "PUT", path+"/"+id, 200
 	}
 	body := `{"id":"` + id + `","name":"` + id + `","video":"http","input":"http","camera":"none","connections":{"video":"http://camera/photo.jpg?pass=private","input":"http://device/input","inputToken":"private"}}`
+	if revision != "" {
+		body = strings.Replace(body, "photo.jpg", "new.jpg", 1)
+	}
 	w := dashboardReq(t, h, method, path, revision, "", body, status)
 	var item machines.Info
 	if json.Unmarshal(w.Body.Bytes(), &item) != nil || item.ID != id || item.Revision == "" || strings.Contains(w.Body.String(), "private") {

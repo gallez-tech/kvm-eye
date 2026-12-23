@@ -2,6 +2,8 @@
 package boot
 
 import (
+	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"net/url"
@@ -23,10 +25,20 @@ type Event struct {
 	Image   bool      `json:"image,omitempty"`
 }
 
-type journal struct{ db *sql.DB }
+type journal struct {
+	db  *sql.DB
+	pin *sql.Conn
+}
+
+func (j *journal) close() {
+	if j.pin != nil {
+		j.pin.Close()
+	}
+	j.db.Close()
+}
 
 func open(path string) (*journal, error) {
-	dsn := ":memory:"
+	dsn := "file:" + rand.Text() + "?mode=memory&cache=shared"
 	if path != "" {
 		abs, err := filepath.Abs(path)
 		if err != nil {
@@ -45,9 +57,9 @@ func open(path string) (*journal, error) {
 		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
 			return nil, errors.New("unsafe event database permissions")
 		}
-		dsn = (&url.URL{Scheme: "file", Path: abs}).String()
+		dsn = (&url.URL{Scheme: "file", Path: abs}).String() + "?"
 	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", dsn+"&_pragma=busy_timeout(2000)&_pragma=secure_delete(ON)")
 	if err != nil {
 		return nil, err
 	}
@@ -61,16 +73,27 @@ func open(path string) (*journal, error) {
 		return nil, err
 	}
 	j := &journal{db: db}
+	if path == "" {
+		db.SetMaxOpenConns(2)
+		j.pin, err = db.Conn(context.Background())
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	if err = j.prune(); err != nil {
-		db.Close()
+		j.close()
 		return nil, err
 	}
 	return j, nil
 }
 
 func (j *journal) prune() error {
-	_, err := j.db.Exec(`DELETE FROM events WHERE at < ? OR id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET 2000)
- OR id <= (SELECT max(id) FROM (SELECT id,sum(coalesce(length(jpeg),0)+length(CAST(content AS BLOB))+length(detail)) OVER(ORDER BY id DESC) AS bytes FROM events) WHERE bytes > 67108864)`, time.Now().Add(-7*24*time.Hour).UnixMilli())
+	_, err := j.db.Exec(`DELETE FROM events WHERE at < ? OR id IN (
+ SELECT id FROM (
+ SELECT id,row_number() OVER w AS n,sum(coalesce(length(jpeg),0)+length(CAST(content AS BLOB))+length(detail)) OVER w AS bytes,
+ kind='screen' AS screen FROM events WINDOW w AS (PARTITION BY kind='screen' ORDER BY id DESC)
+ ) WHERE (screen AND (n>1000 OR bytes>62914560)) OR (NOT screen AND (n>1000 OR bytes>4194304)))`, time.Now().Add(-7*24*time.Hour).UnixMilli())
 	return err
 }
 

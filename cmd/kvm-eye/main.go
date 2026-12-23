@@ -347,6 +347,7 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 	case "mcp":
 		go con.Eye.Run(ctx)
 		srv := c.server(con, "", log)
+		srv.ArchivePath = "" // The dashboard owns the disk journal.
 		con.Boot = srv.NewMonitor()
 		monitorDone := make(chan struct{})
 		go func() { defer close(monitorDone); con.Boot.Run(ctx) }()

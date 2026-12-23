@@ -53,15 +53,16 @@ func (s Settings) validate() error {
 }
 
 type Info struct {
-	Broken   bool     `json:"-"`
-	Settings Settings `json:"settings,omitzero"`
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Revision string   `json:"revision"`
-	Video    string   `json:"video"`
-	Input    string   `json:"input"`
-	Camera   string   `json:"camera"`
-	History  string   `json:"history,omitempty"`
+	ArchiveRef string   `json:"archiveRef,omitempty"`
+	Broken     bool     `json:"-"`
+	Settings   Settings `json:"settings,omitzero"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Revision   string   `json:"revision"`
+	Video      string   `json:"video"`
+	Input      string   `json:"input"`
+	Camera     string   `json:"camera"`
+	History    string   `json:"history,omitempty"`
 }
 
 // URLs can include passwords, private IPs and viewer IDs. Give them the same
@@ -157,7 +158,7 @@ func (p Profile) Validate() error {
 			return errors.New("enter an SSH host name or IP without a port")
 		}
 	}
-	if p.Settings.Archive != (c.ArchiveID != "") || c.ArchiveID != "" && !revisionPattern.MatchString(c.ArchiveID) {
+	if p.ArchiveRef != c.ArchiveID || p.Settings.Archive != (c.ArchiveID != "") || c.ArchiveID != "" && !revisionPattern.MatchString(c.ArchiveID) {
 		return errors.New("invalid event archive identity")
 	}
 	if p.Video == "none" && p.Input == "none" && p.Camera == "none" {
@@ -220,10 +221,11 @@ func (d Draft) Build(old Profile) (Profile, error) {
 	c.ArchiveID = ""
 	if d.Settings.Archive {
 		c.ArchiveID = prev.ArchiveID
-		if c.ArchiveID == "" || c.Video != prev.Video || c.Camera != prev.Camera || c.JetKVM != prev.JetKVM || c.Input != prev.Input || c.SSHHost != prev.SSHHost {
+		if old.Broken || c.ArchiveID == "" || c.Video != prev.Video || c.Camera != prev.Camera || c.JetKVM != prev.JetKVM || c.Input != prev.Input || c.SSHHost != prev.SSHHost {
 			c.ArchiveID = rand.Text()
 		}
 	}
+	d.ArchiveRef = c.ArchiveID
 	p := Profile{d.Info, c}
 	return p, p.Validate()
 }
