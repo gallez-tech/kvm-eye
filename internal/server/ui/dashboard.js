@@ -141,7 +141,12 @@ async function refresh() {
     $("build").textContent = "v" + result.version + (result.vision ? " · Vision" : " · Portable");
     $("scope").textContent = result.authRequired ? "Token protected" : "Local access";
     $("overview").hidden = false;
+    const admin = result.role === "admin";
+    $("add").hidden = !admin;
+    $("scope").textContent += " · " + result.role;
     render(result.machines);
+    for(const tile of tiles.values()) tile.el.querySelector(".edit").hidden=!admin;
+    if(!admin) first=false;
     if (first) {
       const id = new URLSearchParams(location.search).get("edit");
       if (id) {

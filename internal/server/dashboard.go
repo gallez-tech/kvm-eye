@@ -110,7 +110,8 @@ type summary struct {
 	Control console.Status `json:"control"`
 }
 
-func (d *Dashboard) list(w http.ResponseWriter, _ *http.Request) {
+func (d *Dashboard) list(w http.ResponseWriter, r *http.Request) {
+	_, role := identity(r)
 	d.mu.RLock()
 	items := make([]summary, 0, len(d.profiles))
 	for _, id := range slices.Sorted(maps.Keys(d.profiles)) {
@@ -124,7 +125,7 @@ func (d *Dashboard) list(w http.ResponseWriter, _ *http.Request) {
 		items = append(items, item)
 	}
 	d.mu.RUnlock()
-	writeJSON(w, map[string]any{"machines": items, "version": d.web.Version, "vision": vision.Available, "authRequired": d.web.AuthToken != ""})
+	writeJSON(w, map[string]any{"role": role, "machines": items, "version": d.web.Version, "vision": vision.Available, "authRequired": d.web.AuthToken != ""})
 }
 
 func (d *Dashboard) route(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +158,10 @@ func (d *Dashboard) route(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Dashboard) test(w http.ResponseWriter, r *http.Request) {
+	if _, role := identity(r); role != "admin" {
+		httpErr(w, errors.New("administrator required"), 403)
+		return
+	}
 	var draft machines.Draft
 	if !readOptions(w, r, &draft) {
 		return
@@ -190,6 +195,10 @@ func (d *Dashboard) test(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Dashboard) editMachine(w http.ResponseWriter, r *http.Request) {
+	if _, role := identity(r); role != "admin" {
+		httpErr(w, errors.New("administrator required"), 403)
+		return
+	}
 	var draft machines.Draft
 	if r.Method != http.MethodDelete && !readOptions(w, r, &draft) {
 		return
@@ -274,6 +283,9 @@ func (d *Dashboard) editMachine(w http.ResponseWriter, r *http.Request) {
 	}
 	var live *Runtime
 	if srv != nil {
+		if rt != nil && rt.server.Control.Status(console.Owner{}).Stopped {
+			srv.Control.Stop(true)
+		}
 		live = srv.Start(d.ctx)
 	}
 	d.mu.Lock()

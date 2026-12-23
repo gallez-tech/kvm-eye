@@ -260,6 +260,9 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 			return failed(fmt.Errorf("auth file: %w", err))
 		}
 		auth = strings.TrimSpace(string(b))
+		if err := server.ValidateAccess(auth); err != nil {
+			return failed(err)
+		}
 		if auth == "" {
 			return failed(errors.New("auth file contains no token"))
 		}

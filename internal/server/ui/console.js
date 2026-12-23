@@ -1,9 +1,35 @@
 // The reservation token lives only in this page. Other clients can inspect
 // ownership and the expiration time without learning it.
 (() => {
-  let generation = 0;
+  let generation = 0, role = "viewer", stopped = false, approvalID = "";
+  $("fullscreen").onclick = async () => {
+    try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); }
+    catch (e) { toast(e.message,true); }
+  };
+  document.addEventListener("fullscreenchange",()=> $("fullscreen").textContent=document.fullscreenElement?"Exit fullscreen":"Fullscreen");
+  async function safety(action) {
+    try { await api("api/safety",{json:{action,id:approvalID}}); await refreshControl(); }
+    catch(e){toast(e.message,true);}
+  }
+  $("safety").onclick=()=>safety(stopped?"resume":"stop");
+  $("approve").onclick=()=>safety("approve");
+  $("deny").onclick=()=>safety("deny");
+  function access(a){
+    role=a.role; stopped=a.stopped;
+    $("safety").hidden=role!=="admin";
+    $("safety").textContent=stopped?"Resume input":"Stop all input";
+    $("access").textContent=a.name+" · "+role+(stopped?" · Input stopped":"");
+    if(role!=="admin") $("machineSettings").hidden=true;
+    if(stopped && capturing) setCapture(false);
+    $("watchBoot").hidden=role==="viewer";
+    const p=a.pending;
+    approvalID=p.id;
+    $("approval").hidden=role!=="admin"||!p.id;
+    $("request").textContent=p.id?p.user+" requests "+p.action+" · "+(p.approved?"approved once":"awaiting approval"):"";
+    $("approve").disabled=!!p.approved;
+  }
   function showControl(s) {
-    const blocked = s.held && !s.yours;
+    const blocked = stopped || role==="viewer" || (s.held && !s.yours);
     if (!s.yours) controlToken = "";
     $("controlState").className = "chip " + (blocked ? "warn" : s.yours ? "ok" : "");
     $("controlState").textContent = s.yours ? "This tab" : blocked ? (s.by === "mcp" ? "MCP session" : "Another browser") : "Shared";
@@ -16,7 +42,7 @@
     $("reserveControl").disabled = !!(s.busy && !s.held);
     $("reserveControl").textContent = s.yours ? "Renew" : "Reserve";
     $("releaseControl").hidden = !s.yours;
-    $("takeControl").hidden = !blocked && !(s.busy && !s.held);
+    $("takeControl").hidden = stopped || role!=="admin" || (!blocked && !(s.busy && !s.held));
     if (blocked && capturing) setCapture(false);
     const editable = [
       $("displayMode"), $("detectBtn").closest(".row"), $("verifyControls"),
@@ -32,7 +58,8 @@
   async function refreshControl() {
     const id = generation;
     try {
-      const s = await api("api/control");
+      const [s,a] = await Promise.all([api("api/control"),api("api/access")]);
+      if(generation===id) access(a);
       if (generation === id) showControl(s);
     } catch (e) { $("controlState").textContent = e.message; }
   }

@@ -119,6 +119,12 @@ details summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
       <button id="releaseControl" hidden>Release</button>
       <button id="takeControl" hidden>Take control</button>
     </div>
+    <div class="row"><button id="safety" hidden class="bad">Stop all input</button>
+      <span id="access" role="status" class="muted"></span>
+      <button id="notify">Enable alerts</button>
+      <button id="fullscreen">Fullscreen</button>
+    </div>
+    <div class="row" id="approval" hidden><span id="request"></span><button id="approve">Approve once</button><button id="deny">Deny</button></div>
     <details id="boot">
       <summary>Boot monitor and event history <span class="muted" id="bootSummary"></span></summary>
       <div class="row"><button id="watchBoot" disabled>Watch reboot</button><span id="bootState" role="status"></span><a id="exportReport" download>Download diagnostics</a></div>

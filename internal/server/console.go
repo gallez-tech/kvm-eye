@@ -90,6 +90,10 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 		if !readOptions(w, r, &o) {
 			return
 		}
+		if _, role := identity(r); role != "admin" && o.Takeover {
+			httpErr(w, errors.New("administrator required"), 403)
+			return
+		}
 		g, err := s.Control.Acquire(requestOwner(r), o.TTL, o.Takeover)
 		if err != nil {
 			httpErr(w, err, errorCode(err))

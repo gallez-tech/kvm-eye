@@ -5,7 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
+
 	"embed"
 	"encoding/json"
 	"errors"
@@ -170,7 +170,7 @@ func (s *Server) routes() http.Handler {
 			mux.Handle(m+" /mcp", h)
 		}
 	}
-	return mux
+	return s.access(mux)
 }
 
 func (s *Server) mutation(tool string, h http.HandlerFunc) http.HandlerFunc {
@@ -229,39 +229,6 @@ func (s *Server) activityStream(w http.ResponseWriter, r *http.Request) {
 		}
 		fl.Flush()
 	}
-}
-
-func (s *Server) auth(next http.Handler) http.Handler {
-	if s.AuthToken == "" {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Cache-Control", "no-store")
-		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		fromQuery := tok == "" && r.URL.Query().Get("token") != ""
-		if fromQuery {
-			tok = r.URL.Query().Get("token")
-		}
-		if tok == "" {
-			if c, err := r.Cookie("kvm_eye"); err == nil {
-				tok = c.Value
-			}
-		}
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.AuthToken)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="kvm-eye"`)
-			http.Error(w, "kvm-eye: open the page once with ?token=… or send Authorization: Bearer …", http.StatusUnauthorized)
-			return
-		}
-		if fromQuery {
-			http.SetCookie(w, &http.Cookie{Name: "kvm_eye", Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
-			if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/") && !strings.HasPrefix(r.URL.Path, "//") {
-				http.Redirect(w, r, r.URL.EscapedPath(), http.StatusSeeOther)
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func (s *Server) require(available bool, h http.HandlerFunc) http.HandlerFunc {
@@ -418,6 +385,18 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	if len(a.Params) > 0 && string(a.Params) != "null" && string(a.Params) != "{}" {
 		params = a.Params
 	}
+	if name, role := identity(r); role != "admin" {
+		var power struct{ Action string }
+		if a.Method != "setATXPowerAction" || json.Unmarshal(a.Params, &power) != nil {
+			httpErr(w, errors.New("administrator required"), 403)
+			return
+		}
+		if err := s.Control.Power(name, power.Action); err != nil {
+			httpErr(w, err, 403)
+			return
+		}
+		params = map[string]string{"action": power.Action}
+	}
 	res, err := s.Controls.Jet.Call(r.Context(), a.Method, params)
 	if err != nil {
 		var re *jetkvm.RPCError
@@ -466,6 +445,10 @@ func (s *Server) inputTool(w http.ResponseWriter, r *http.Request) {
 	var args map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
 		httpErr(w, err, http.StatusBadRequest)
+		return
+	}
+	if _, role := identity(r); role != "admin" && tool == "power" {
+		httpErr(w, errors.New("use the console power approval flow"), 403)
 		return
 	}
 	msg, err := s.Controls.Send(r.Context(), tool, args)

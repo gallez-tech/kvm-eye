@@ -43,12 +43,31 @@
     }
   }
 
-  let serial = 0;
+  let serial = 0, previous = "";
+  const keyName="kvm-eye.alerts."+location.pathname;
+  let alerts=false;
+  try { alerts=localStorage.getItem(keyName)==="on"; } catch {}
+  function showAlerts(){ $("notify").textContent=alerts?"Disable alerts":"Enable alerts"; }
+  showAlerts();
+  $("notify").onclick=async()=>{
+    alerts=!alerts;
+    try { localStorage.setItem(keyName,alerts?"on":"off"); } catch {}
+    showAlerts();
+    if(alerts && window.Notification && Notification.permission==="default") await Notification.requestPermission();
+  };
   async function update(method = "GET") {
     const n = ++serial;
     try {
       const h = await api("api/boot", {method});
       if (n !== serial) return;
+      const state=[h.stage,h.outcome,h.video==="no signal"?"No signal":"",h.tcp==="unreachable"?"SSH unreachable":""].filter(Boolean).join(" · ");
+      if(alerts && previous && state!==previous) {
+        toast(state);
+        if(document.hidden && window.Notification && Notification.permission==="granted"){
+          try{new Notification($("machineName").textContent,{body:state});}catch{}
+        }
+      }
+      previous=state;
       watching = h.watching;
       watch.textContent = watching ? "Stop watching" : "Watch reboot";
       watch.disabled = false;
@@ -68,7 +87,7 @@
   panel.ontoggle = () => { if (panel.open) update(); };
   async function poll() {
     if (retired) return;
-    if (!document.hidden && (panel.open || watching || watch.disabled)) await update();
+    if ((alerts || !document.hidden) && (panel.open || watching || watch.disabled || alerts)) await update();
     setTimeout(poll, watching ? 1800 : 5000);
   }
   update().finally(() => setTimeout(poll, 1800));

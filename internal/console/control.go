@@ -32,6 +32,7 @@ type Owner struct {
 }
 
 type Status struct {
+	Stopped   bool      `json:"stopped"`
 	Held      bool      `json:"held"`
 	By        string    `json:"by,omitempty"`
 	Yours     bool      `json:"yours"`
@@ -45,16 +46,19 @@ type Grant struct {
 }
 
 var ErrReserved = errors.New("control is reserved by another client")
+var ErrStopped = errors.New("input stopped by administrator")
 var ErrBusy = errors.New("another operation is in progress")
 
 // Control is a process-local, optional reservation. Even without a reservation,
 // a verified action owns the input path until it completes or is canceled.
 type Control struct {
-	mu      sync.Mutex
-	owner   Owner
-	expires time.Time
-	timer   *time.Timer
-	active  context.CancelFunc
+	stopped  bool
+	approval Approval
+	mu       sync.Mutex
+	owner    Owner
+	expires  time.Time
+	timer    *time.Timer
+	active   context.CancelFunc
 }
 
 func (c *Control) clear() {
@@ -82,7 +86,7 @@ func (c *Control) expire() {
 }
 
 func (c *Control) status(o Owner) Status {
-	s := Status{Held: c.owner != (Owner{}), ExpiresAt: c.expires, Busy: c.active != nil}
+	s := Status{Stopped: c.stopped, Held: c.owner != (Owner{}), ExpiresAt: c.expires, Busy: c.active != nil}
 	if s.Held {
 		s.Yours = o == c.owner
 		s.By = "web"
@@ -110,6 +114,9 @@ func (c *Control) Acquire(o Owner, seconds int, takeover bool) (Grant, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.expire()
+	if c.stopped {
+		return Grant{}, ErrStopped
+	}
 	s := c.status(o)
 	if !s.Yours {
 		if takeover {
@@ -157,6 +164,9 @@ func (c *Control) Begin(ctx context.Context, o Owner) (context.Context, func(), 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.expire()
+	if c.stopped {
+		return nil, nil, ErrStopped
+	}
 	if (c.owner != (Owner{}) || o.Web != "") && c.owner != o {
 		return nil, nil, ErrReserved
 	}
@@ -174,4 +184,65 @@ func (c *Control) Begin(ctx context.Context, o Owner) (context.Context, func(), 
 		cancel()
 		c.active = nil
 	}), nil
+}
+
+// A power approval is bound to the exact operator and requested action.
+// Approval never queues input. The operator must explicitly resubmit it.
+type Approval struct {
+	ID       string    `json:"id"`
+	User     string    `json:"user"`
+	Action   string    `json:"action"`
+	Until    time.Time `json:"until"`
+	Approved bool      `json:"approved"`
+}
+
+func (c *Control) Stop(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = on
+	c.approval = Approval{}
+	if on {
+		c.clear()
+	}
+}
+func (c *Control) Pending() Approval {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Now().After(c.approval.Until) {
+		return Approval{}
+	}
+	return c.approval
+}
+func (c *Control) Decide(id string, approve bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id == "" || c.approval.ID != id || time.Now().After(c.approval.Until) {
+		return false
+	}
+	if approve {
+		c.approval.Approved = true
+	} else {
+		c.approval = Approval{}
+	}
+	return true
+}
+func (c *Control) Power(user, action string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch action {
+	case "power-short", "power-long", "reset":
+	default:
+		return errors.New("admin required for this power operation")
+	}
+	if c.stopped {
+		return ErrStopped
+	}
+	a := c.approval
+	if time.Now().After(a.Until) {
+		c.approval = Approval{ID: rand.Text(), User: user, Action: action, Until: time.Now().Add(time.Minute)}
+	} else if a.User == user && a.Action == action && a.Approved {
+		c.approval = Approval{}
+		return nil
+	}
+	return errors.New("administrator approval required on the console, resubmit the same action after approval")
 }

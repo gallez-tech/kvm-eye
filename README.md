@@ -245,6 +245,24 @@ kvm-eye read -machine desktop -find 'Boot Menu'
 kvm-eye mcp -machine desktop
 ```
 
+### Access and alerts (v0.6.0)
+
+The original single token in `-auth-file` still grants administrator access. For separate browser and MCP credentials, supply a private mode-0600 JSON file instead. Replace all three placeholders with different random tokens of at least 24 characters. Restart after editing the file.
+
+```json
+{"accounts":[
+  {"name":"owner","role":"admin","token":"REPLACE_ADMIN"},
+  {"name":"observer","role":"viewer","token":"REPLACE_VIEWER"},
+  {"name":"automation","role":"operator","token":"REPLACE_OPERATOR"}
+]}
+```
+
+All accounts have access to all machines. Viewers can inspect live pictures, OCR, archives and diagnostics. Operators can also reserve input, send keyboard and mouse events and start boot watches. Configuration, media changes, raw RPC, takeover and safety controls require an administrator. Roles apply to HTTP and its MCP sessions. Local stdio runs with host permissions.
+
+For an ATX action, an operator uses the console buttons or `atx_action` over MCP. The owner sees a one-minute request in the same machine’s console. Approval authorizes one explicit resubmission by that operator for the same action. It sends nothing by itself. Admin power buttons retain their confirmation prompt.
+
+**Stop all input** cancels active guarded work, drops reservations and blocks new input through this service on this machine until **Resume input** or a service restart. It cannot undo delivered commands or block separate connections to the device. **Enable alerts** shows boot and connection transitions in the tab and requests desktop notifications when supported. Keep the console open. Background tabs can be throttled.
+
 ### Configuration recovery
 
 A missing, invalid or overly permissive connection file disables just its machine. Choose **Repair** and re-enter its addresses and tokens. A malformed inventory or duplicate ID still stops startup. The adjacent `machines.json.bak` holds the previous non-secret inventory as a recovery reference. Back up the entire configuration directory privately to preserve credentials.

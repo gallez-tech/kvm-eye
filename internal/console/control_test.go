@@ -74,3 +74,20 @@ func TestExpiration(t *testing.T) {
 		t.Fatal("expired lease")
 	}
 }
+
+func TestApprovalBoundToAction(t *testing.T) {
+	var c Control
+	if c.Power("bot", "reset") == nil || !c.Decide(c.Pending().ID, true) {
+		t.Fatal("expected approval")
+	}
+	if c.Power("other", "reset") == nil || c.Power("bot", "power-long") == nil {
+		t.Fatal("approval leaked")
+	}
+	if c.Power("bot", "reset") != nil || c.Power("bot", "reset") == nil {
+		t.Fatal("approval must be single-use")
+	}
+	c.Stop(true)
+	if c.Pending().ID != "" || c.Power("bot", "reset") == nil {
+		t.Fatal("stop did not clear pending power")
+	}
+}

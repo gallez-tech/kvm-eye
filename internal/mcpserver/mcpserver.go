@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,6 +23,8 @@ import (
 
 // Version is set by main.
 var Version = "dev"
+
+type operatorKey struct{}
 
 type tools struct {
 	*mcp.Server
@@ -85,6 +89,25 @@ func NewForMachine(ctx context.Context, c *console.Console, m *media.Manager, ac
 		})
 	}
 	if controls.Jet != nil {
+		addMutation(s, "atx_action", "Request an ATX power-short, power-long or reset action. Operators must resubmit once after explicit administrator approval. Never retry automatically.", func(ctx context.Context, a struct {
+			Action string `json:"action"`
+		}) (*mcp.CallToolResult, error) {
+			switch a.Action {
+			case "power-short", "power-long", "reset":
+			default:
+				return nil, errors.New("invalid ATX action")
+			}
+			if name, ok := ctx.Value(operatorKey{}).(string); ok {
+				if err := c.Control.Power(name, a.Action); err != nil {
+					return nil, err
+				}
+			}
+			_, err := controls.Jet.Call(ctx, "setATXPowerAction", map[string]string{"action": a.Action})
+			if err != nil {
+				return nil, err
+			}
+			return textResult("sent"), nil
+		})
 		addMutation(s, "jetkvm_rpc", "Call any JSON-RPC method of the JetKVM web UI (see the JetKVM API.md method tables), e.g. getVideoState, getUsbDevices, setATXPowerAction.", func(ctx context.Context, a rpcArgs) (*mcp.CallToolResult, error) {
 			var params any
 			if len(a.Params) > 0 {
@@ -170,6 +193,38 @@ func (s *tools) record(name string, mutation bool, h mcp.ToolHandler) mcp.ToolHa
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		start := time.Now()
 		call := func() (*mcp.CallToolResult, error) {
+			if req.Extra != nil && req.Extra.TokenInfo != nil {
+				info := req.Extra.TokenInfo
+				if len(info.Scopes) != 1 {
+					return errResult(errors.New("access denied")), nil
+				}
+				role := info.Scopes[0]
+				if role == "operator" {
+					ctx = context.WithValue(ctx, operatorKey{}, info.UserID)
+				}
+				if role != "admin" {
+					if role != "operator" && (mutation || name == "acquire_control" || name == "release_control" || name == "watch_boot" || name == "wait_for_ready") {
+						return errResult(errors.New("viewer access only")), nil
+					}
+					if mutation {
+						permitted := name == "atx_action" || name == "press_and_wait" || name == "click_and_wait"
+						if strings.HasPrefix(name, "kvm_") {
+							tool := strings.TrimPrefix(name, "kvm_")
+							if tool == "input" {
+								var a inputArgs
+								if json.Unmarshal(req.Params.Arguments, &a) != nil {
+									return errResult(errors.New("invalid input")), nil
+								}
+								tool = a.Tool
+							}
+							permitted = kvm.IsInput(tool) && tool != "power"
+						}
+						if !permitted {
+							return errResult(errors.New("administrator required")), nil
+						}
+					}
+				}
+			}
 			if mutation {
 				guarded, done, err := s.console.Control.Begin(ctx, console.Owner{Session: req.Session})
 				if err != nil {
