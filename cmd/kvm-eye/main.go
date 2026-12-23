@@ -92,7 +92,7 @@ func flags(name string) (*flag.FlagSet, *config) {
 	fs.StringVar(&c.listen, "listen", env("KVM_EYE_LISTEN", "127.0.0.1:8090"), "HTTP address (KVM_EYE_LISTEN, default 127.0.0.1:8090)")
 	fs.StringVar(&c.video, "kvm-video", "", "V4L2 device, JPEG/MJPEG URL, VDO.Ninja link or none (KVM_EYE_KVM_VIDEO, default JetKVM)")
 	fs.StringVar(&c.input, "kvm-input", "", "HTTP input base URL (KVM_EYE_KVM_INPUT, default JetKVM)")
-	fs.StringVar(&c.ffmpeg, "ffmpeg", env("KVM_EYE_FFMPEG", "ffmpeg"), "FFmpeg executable for VDO.Ninja")
+	fs.StringVar(&c.ffmpeg, "ffmpeg", env("KVM_EYE_FFMPEG", "ffmpeg"), "FFmpeg executable for VDO.Ninja and JetKVM live view")
 	fs.StringVar(&c.iceFile, "vdo-ice-file", env("KVM_EYE_VDO_ICE_FILE", ""), "private JSON file replacing VDO.Ninja STUN and TURN defaults")
 	fs.StringVar(&c.tesseract, "tesseract", env("KVM_EYE_TESSERACT", "tesseract"), "local Tesseract executable, or none to disable OCR")
 	fs.StringVar(&c.language, "ocr-lang", env("KVM_EYE_OCR_LANG", "eng"), "Tesseract languages, e.g. eng+fra (default eng)")

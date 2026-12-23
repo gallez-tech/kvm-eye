@@ -245,6 +245,22 @@ kvm-eye read -machine desktop -find 'Boot Menu'
 kvm-eye mcp -machine desktop
 ```
 
+### Live JetKVM video and browser OCR (v0.7.0)
+
+The console uses snapshots by default. On a machine with JetKVM video, an administrator can open **WebRTC · experimental** and **Check device features** to query available codecs, video sleep, DC power and VNC viewer count. Missing or restricted firmware methods are skipped.
+
+**Start live view** can disconnect another JetKVM viewer. The host needs FFmpeg and a direct network route to the device. For a password-protected device, use the value of its local web session cookie (`authToken` or `__Secure-authToken` over HTTPS). This is a sensitive credential, separate from a `jk_` API token. Use trusted connections to both services. The field is cleared on submission and kvm-eye does not persist the cookie. Leave it empty for a device without a password.
+
+Go receives H.264 over WebRTC and FFmpeg decodes the video for the current tab at up to 24 FPS. Closing or hiding the tab ends the session. Failure returns to snapshots without taking over again. Other tabs, MCP and boot monitoring continue using the existing sources. Tested against a simulated JetKVM peer. Physical hardware and latency remain unverified.
+
+**Read frame in browser** runs English Tesseract.js on a copy of the current KVM video frame. Install its optional assets once as the user running kvm-eye.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gallez-tech/kvm-eye/v0.7.0/contrib/install-browser-ocr.sh | sh
+```
+
+The installer verifies three pinned npm package hashes and extracts the browser worker, WebAssembly core and English data under `$XDG_DATA_HOME/kvm-eye/ocr` (default `~/.local/share/kvm-eye/ocr`). The browser loads these from kvm-eye on demand. No browser extension, external OCR service or Chromium process is needed. Automatic boot recognition and MCP text tools still use host Tesseract so they work with the tab closed.
+
 ### Access and alerts (v0.6.0)
 
 The original single token in `-auth-file` still grants administrator access. For separate browser and MCP credentials, supply a private mode-0600 JSON file instead. Replace all three placeholders with different random tokens of at least 24 characters. Restart after editing the file.

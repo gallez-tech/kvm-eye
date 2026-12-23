@@ -213,6 +213,18 @@ details summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
   <div class="views" id="views" hidden>
     <div class="panel">
       <h2>KVM video <small id="hdmiInfo"></small></h2>
+      <div class="row">
+        <button id="browserRead">Read frame in browser</button>
+        <details id="jetOptions" hidden>
+          <summary>WebRTC · experimental</summary>
+          <p>Connecting may disconnect another JetKVM viewer. Use only on a trusted network.</p>
+          <button id="jetCheck">Check device features</button>
+          <p id="jetFeatures" aria-live="polite"></p>
+          <input type="password" id="jetSession" autocomplete="off" placeholder="Local session cookie (optional)" aria-label="JetKVM local session cookie">
+          <button id="jetToggle">Start live view</button>
+        </details>
+      </div>
+      <pre id="browserText" hidden aria-live="polite"></pre>
       <div class="view" id="hdmiView" tabindex="0" title="Click to click on the computer (needs the absolute mouse). Focus and turn on keyboard capture to type.">
         <img id="hdmiImg" alt="HDMI">
         <div class="msg" id="hdmiMsg"></div>
@@ -368,6 +380,7 @@ const rpc = (method, params) => api("api/rpc", { json: { method, params } }).the
 // distinguish a server restart from a frozen frame or a missing signal.
 const viewer = crypto.getRandomValues(new Uint32Array(3)).join("-");
 const streams = [];
+let jetRequest, restartHDMI;
 function stream(kind, id, fps) {
   const img = $(id+"Img"), msg = $(id+"Msg"), metrics = $(id+"Stats");
   const url = new URL(mediaURL("stream/"+kind+".mjpg"));
@@ -376,7 +389,7 @@ function stream(kind, id, fps) {
   let last, retry;
   function start() {
     clearTimeout(retry);
-    if (retired || document.hidden) return;
+    if (retired || document.hidden || (rate && jetRequest)) return;
     if (rate) url.searchParams.set("fps",rate.value);
     last = Date.now();
     url.searchParams.set("t",last);
@@ -386,12 +399,13 @@ function stream(kind, id, fps) {
     metrics.textContent = "";
   }
   if (rate) {
+    restartHDMI = start;
     const choices = fps === 5 ? [1,3,5,8] : [1,5,8,15,24,30];
     rate.replaceChildren(...choices.map(n => new Option(n + " FPS",n,false,n === fps)));
     rate.onchange = start;
   }
   img.onerror = () => {
-    if (retired || document.hidden || !img.hasAttribute("src")) return;
+    if ((rate && jetRequest) || retired || document.hidden || !img.hasAttribute("src")) return;
     img.dataset.live = "false";
     msg.textContent = "Reconnecting…";
     clearTimeout(retry);
@@ -405,6 +419,7 @@ function stream(kind, id, fps) {
     } else start();
   });
   streams.push(stats => {
+    if (rate && jetRequest) return;
     const s = stats[kind];
     if (!s) {
       img.dataset.live = "false";
@@ -743,7 +758,7 @@ $("usbApply").onclick = () => {
 };
 
 // RPC console.
-["getVideoState", "getATXState", "getUsbDevices", "getUsbConfig", "getVirtualMediaState", "listStorageFiles", "getStorageSpace", "getKeyboardLayout",
+["getSupportedVideoCodecs", "getVideoSleepMode", "getDCPowerState", "getVNCState", "getVideoState", "getATXState", "getUsbDevices", "getUsbConfig", "getVirtualMediaState", "listStorageFiles", "getStorageSpace", "getKeyboardLayout",
  "getKeyboardMacros", "getNetworkState", "getLocalVersion", "getDeviceCapabilities", "getJigglerState", "getEDID", "getOsServicesSettings",
  "getWakeOnLanDevices", "setATXPowerAction", "setUsbDevices", "setJigglerState", "runKeyboardMacro", "reboot"].forEach(m => {
   const o = document.createElement("option"); o.value = m; $("rpcMethods").appendChild(o);
@@ -790,6 +805,7 @@ api("api/activity").then(list => list.forEach(ev => addAct(ev, false))).catch(()
   es.onerror = () => { es.close(); setTimeout(sse, 3000); };
 })();
 </script>
+<script src="live.js"></script>
 <script src="console.js"></script>
 <script src="boot.js"></script>
 </body>

@@ -16,6 +16,8 @@
   $("deny").onclick=()=>safety("deny");
   function access(a){
     role=a.role; stopped=a.stopped;
+    $("jetOptions").hidden=role!=="admin" || lastStatus?.videoSource!=="jetkvm";
+    if(stopped || role!=="admin") jetRequest?.abort();
     $("safety").hidden=role!=="admin";
     $("safety").textContent=stopped?"Resume input":"Stop all input";
     $("access").textContent=a.name+" · "+role+(stopped?" · Input stopped":"");

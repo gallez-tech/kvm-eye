@@ -40,6 +40,7 @@ type liveSettings struct {
 
 // Server holds the parts of kvm-eye.
 type Server struct {
+	streaming            atomic.Bool
 	SSHHost, ArchivePath string
 	live                 atomic.Pointer[liveSettings]
 	*console.Console
@@ -93,6 +94,8 @@ func (s *Server) routes() http.Handler {
 		_, _ = w.Write(doc)
 	})
 	mux.HandleFunc("GET /boot.js", asset("boot.js"))
+	mux.HandleFunc("GET /live.js", asset("live.js"))
+	mux.HandleFunc("GET /ocr/{file}", browserOCRAsset)
 	mux.HandleFunc("GET /console.js", asset("console.js"))
 
 	mux.HandleFunc("GET /api/status", s.status)
@@ -107,6 +110,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /stream/screen.mjpg", s.require(s.Eye.HasScreen(), s.streamWebcam(true)))
 	mux.HandleFunc("GET /stream/hdmi.mjpg", s.streamHDMI)
 	mux.HandleFunc("GET /api/streams", s.streams.stats)
+	mux.HandleFunc("POST /api/jet/live", s.logged("jet_live", s.jetLive))
 
 	mux.HandleFunc("GET /api/compare", s.require(s.Eye.HasScreen() && s.Eye.HasVideo(), func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.Eye.Compare(r.Context()))
