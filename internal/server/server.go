@@ -40,7 +40,8 @@ type liveSettings struct {
 
 // Server holds the parts of kvm-eye.
 type Server struct {
-	live atomic.Pointer[liveSettings]
+	SSHHost, ArchivePath string
+	live                 atomic.Pointer[liveSettings]
 	*console.Console
 	Machine        *machines.Info
 	streams        streamMonitor
@@ -77,6 +78,9 @@ func (s *Server) routes() http.Handler {
 	if s.Activity == nil {
 		s.Activity = activity.New(300, 0)
 	}
+	if s.Boot != nil {
+		s.bootRoutes(mux)
+	}
 	s.displayRoutes(mux)
 	s.consoleRoutes(mux)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +92,7 @@ func (s *Server) routes() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(doc)
 	})
+	mux.HandleFunc("GET /boot.js", asset("boot.js"))
 	mux.HandleFunc("GET /console.js", asset("console.js"))
 
 	mux.HandleFunc("GET /api/status", s.status)

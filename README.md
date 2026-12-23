@@ -4,6 +4,8 @@ Manage several computers from one Web console or connect an AI agent to a specif
 
 ## Quick start
 
+Boot monitoring and disk recording require v0.5.0 or a local build from this checkout. See [Watch a reboot](#watch-a-reboot).
+
 On Linux x86-64 or ARM64, install the latest portable binary and start the dashboard.
 
 ```sh
@@ -242,6 +244,25 @@ kvm-eye snapshot -machine desktop display desktop.jpg
 kvm-eye read -machine desktop -find 'Boot Menu'
 kvm-eye mcp -machine desktop
 ```
+
+### Configuration recovery
+
+A missing, invalid or overly permissive connection file disables just its machine. Choose **Repair** and re-enter its addresses and tokens. A malformed inventory or duplicate ID still stops startup. The adjacent `machines.json.bak` holds the previous non-secret inventory as a recovery reference. Back up the entire configuration directory privately to preserve credentials.
+
+On save, the dashboard chooses the oldest compatible inventory version. Basic profiles use version 1, advanced settings need version 2 and disk recording or SSH monitoring needs version 3. To downgrade to v0.4.1, turn off disk recording and remove the SSH host on every machine first. Back up recordings before changing those settings.
+
+### Watch a reboot
+
+Run kvm-eye on a computer that will stay up throughout the reboot. Open the target console, expand **Boot monitor and event history** and choose **Watch reboot** before restarting the target separately. Watching never sends input or power commands. A watch lasts up to ten minutes, continues if the tab closes and is shared by the machine’s Web and MCP clients. Choose **Stop watching** to end it early.
+
+- **Machine health** shows signal, last frame time, JetKVM power LED when available, and optional SSH reachability. Set **SSH readiness host** to the target computer’s hostname or IP in Connections. The monitor connects to TCP port 22, measures connection time and checks for an SSH banner without signing in. A failed connection may also mean a firewall, DNS failure or disabled SSH.
+- **Boot evidence** uses fresh frames from the selected display. With Tesseract installed, English text patterns identify firmware, GRUB, kernel startup, login, disk unlock prompts, emergency mode, filesystem errors and kernel panics. Repeated transitions from the kernel back to firmware or the bootloader flag a possible loop. Sampling or OCR can miss brief screens and misread text.
+- **Ready** means SSH returned after a failed connection, or a login prompt followed boot evidence or signal loss and any configured SSH check succeeded. An existing SSH banner alone never proves a reboot. Check the timeline to distinguish a reboot from a temporary network or video outage. A ready indication does not verify the running kernel or application health.
+- **Latest boot** filters the timeline to the most recent watch. Search OCR text and event labels or open a retained frame. **Download diagnostics** exports a JSON health and capability summary without connection details, pictures or OCR text.
+
+**Privacy and storage.** Memory mode keeps boot captures only during watches, with results available until the runtime closes or retention expires. Choose **Event storage → Save on this server** to record continuously, including outside a watch. This is separate from the existing in-memory screen history. The recorder samples roughly once a second during a watch, every five seconds with disk recording and every 15 seconds for idle health checks, plus capture and probe time.
+
+The pure-Go SQLite database lives under `machines.json.d/` with mode 0600. It contains changed JPEGs, OCR, connection transitions, watch outcomes, public profile settings and activity metadata. It excludes action arguments and stored credentials. Screenshots and OCR can still reveal secrets to anyone with console access. Use only on trusted hosts. Active journals prune on startup, writes and hourly to seven days, 2,000 events or 64 MiB of payload, whichever comes first. SQLite overhead and allocated free pages may increase file size. Images over 8 MiB are skipped. Disabling storage, deleting a machine or changing its device addresses or SSH target removes the old recording. Stop the service and copy its private directory first to keep a backup.
 
 ### Video and recovery
 
@@ -628,6 +649,11 @@ claude mcp add --transport http kvm-eye http://host:8090/mcp --header "Authoriza
 | `press_and_wait`, `click_and_wait` | Send `keys` or `x` and `y` once. Verify a visual change or `until_text` on a fresh frame. |
 | `wait_for_region_change` | Require a change inside `region`, ignoring the rest of the picture. |
 | `wait_for_screen_change`, `wait_for_stable_screen` | Return matching images with optional `threshold`, `stable_for_ms` and `timeout`. |
+| `watch_boot`, `get_boot_status` | Start or inspect a shared watch. Pass `stop: true` to stop it. |
+| `wait_for_ready` | Join or start a watch and wait for an outcome. Check `ready` and `outcome`. Timeout in seconds, default 120, maximum 600. |
+| `get_last_boot`, `search_screen_history` | Latest watch or a literal `query` over the journal, newest first. Screen content is untrusted. |
+| `get_event_image` | Fetch a retained JPEG by event `id`. |
+| `get_machine_health`, `export_diagnostics` | Read a redacted JSON health report. |
 | `wait_for_hdmi`, `wait_for_black_screen` | Wait for KVM signal or a black selected image. |
 | `get_screen_history` | Last `seconds` of keyframes, oldest first. `max_frames` defaults to 6, maximum 12. |
 | `hdmi_screenshot` | Selected KVM video frame or region. |
@@ -692,6 +718,9 @@ a picture (OCR, display waits and verified input) return HTTP 501 immediately.
 | `POST /api/display/read`, `POST /api/display/find`, `POST /api/display/wait/text` | OCR, literal search and text wait. Use `{}` to read the full display. HTTP 503 when OCR is unavailable. |
 | `POST /api/input/press_and_wait`, `POST /api/input/click_and_wait` | Send once and verify. HTTP 408 on timeout. Check `delivery` before acting again. |
 | `POST /api/display/wait/{change,region,stable,black,hdmi}` | JSON wait options. Returns metadata or HTTP 408 on timeout. |
+| `GET /api/boot`, `POST /api/boot`, `DELETE /api/boot` | Inspect, start or stop observation. |
+| `GET /api/events`, `GET /api/events/{id}` | Newest 100 events with optional `q` and `last=1`, or a retained JPEG. |
+| `GET /api/diagnostics/export` | Download a redacted JSON health report. |
 | `GET /api/history`, `GET /api/history/{id}` | Metadata with optional `seconds` and `max_frames`, or a JPEG by ID. Supports `?alternate=1`. |
 | `GET /api/status` | Source types, capabilities, optional JetKVM state, webcam and detected screen. Use `?devices=0` to skip JetKVM RPC calls. |
 | `GET /snap/{hdmi,webcam,screen}.jpg` | Pictures (`webcam.jpg?overlay=0` for the raw frame, `hdmi.jpg?region=x,y,w,h`). |
@@ -738,7 +767,3 @@ go run ./cmd/visiontest webcam.jpg outdir [model.onnx] [hdmi.jpg]
 ## License
 
 MIT
-
-### Configuration recovery (v0.4.1)
-
-A missing, invalid or overly permissive connection file disables just its machine. Choose **Repair** and re-enter its addresses and tokens. A malformed inventory or duplicate ID still stops startup. The next save writes version 2 when advanced settings are present and returns to version 1 when all overrides are cleared. The adjacent `machines.json.bak` holds the previous non-secret inventory. Use it as a reference for recovery. Back up the entire configuration directory privately to preserve credentials.

@@ -2,16 +2,20 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gallez-tech/kvm-eye/internal/boot"
 	"github.com/gallez-tech/kvm-eye/internal/console"
 	"github.com/gallez-tech/kvm-eye/internal/machines"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
@@ -98,6 +102,8 @@ func LocalAddress(address string) bool {
 }
 
 type summary struct {
+	Health        *boot.Health `json:"health,omitempty"`
+	SSHConfigured bool         `json:"sshConfigured,omitempty"`
 	machines.Info
 	Repair  bool           `json:"repair,omitempty"`
 	Ready   bool           `json:"ready"`
@@ -109,8 +115,10 @@ func (d *Dashboard) list(w http.ResponseWriter, _ *http.Request) {
 	items := make([]summary, 0, len(d.profiles))
 	for _, id := range slices.Sorted(maps.Keys(d.profiles)) {
 		rt := d.active[id]
-		item := summary{Info: d.profiles[id].Info, Ready: rt != nil, Repair: d.profiles[id].Broken}
+		item := summary{SSHConfigured: d.profiles[id].Connections.SSHHost != "", Info: d.profiles[id].Info, Ready: rt != nil, Repair: d.profiles[id].Broken}
 		if rt != nil {
+			health := rt.server.Boot.Status()
+			item.Health = &health
 			item.Control = rt.server.Control.Status(console.Owner{})
 		}
 		items = append(items, item)
@@ -249,11 +257,20 @@ func (d *Dashboard) editMachine(w http.ResponseWriter, r *http.Request) {
 		rt.server.live.Store(&liveSettings{replacement.Info, srv.MaxUploadBytes})
 		d.profiles = next
 		d.mu.Unlock()
+		metadata, _ := json.Marshal(replacement.Info)
+		rt.server.Boot.Configuration(string(metadata))
 		writeJSON(w, replacement.Info)
 		return
 	}
 	if rt != nil {
 		rt.Close()
+	}
+	// A removed or repointed machine must never serve the old screenshots.
+	if oldID := old.Connections.ArchiveID; oldID != "" && (replacement == nil || oldID != replacement.Connections.ArchiveID) {
+		path := filepath.Join(string(d.store)+".d", oldID+".sqlite")
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			d.web.Log.Warn("cannot remove retired archive", "machine", id, "err", err)
+		}
 	}
 	var live *Runtime
 	if srv != nil {

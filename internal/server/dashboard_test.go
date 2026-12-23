@@ -270,3 +270,44 @@ func TestRepairAndLiveEdit(t *testing.T) {
 		t.Fatal("invalid backup")
 	}
 }
+
+func TestMachineBootMCP(t *testing.T) {
+	d, inputs := dashboard(t, "")
+	h := d.Handler()
+	a := saveMachine(t, h, "first", "")
+	saveMachine(t, h, "second", "")
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	agent := connect(t, srv.URL+"/machines/first")
+	for _, name := range []string{"watch_boot", "get_machine_health", "get_boot_status", "export_diagnostics"} {
+		v := call(t, agent, name, nil, false)
+		if !strings.Contains(v, `"watching":true`) || strings.Contains(v, "private") {
+			t.Fatal(name, v)
+		}
+	}
+	if d.active["second"].server.Boot.Status().Watching {
+		t.Fatal("boots not isolated")
+	}
+	if inputs[a.Revision].calls.Load() != 0 {
+		t.Fatal("observation sent input")
+	}
+	call(t, agent, "wait_for_ready", map[string]any{"timeout": -1}, true)
+	call(t, agent, "watch_boot", map[string]any{"stop": true}, false)
+	for _, name := range []string{"get_last_boot", "search_screen_history"} {
+		var args map[string]any
+		if name == "search_screen_history" {
+			args = map[string]any{"query": "stopped"}
+		}
+		v := call(t, agent, name, args, false)
+		if !strings.Contains(v, "stopped") {
+			t.Fatal(name, v)
+		}
+	}
+	dashboardReq(t, h, "POST", "/machines/first/api/boot", "", "", "", 412)
+	dashboardReq(t, h, "POST", "/machines/first/api/boot", a.Revision, "", "", 200)
+	dashboardReq(t, h, "DELETE", "/machines/first/api/boot", a.Revision, "", "", 200)
+	report := dashboardReq(t, h, "GET", "/machines/first/api/diagnostics/export", "", "", "", 200)
+	if strings.Contains(report.Body.String(), "private") {
+		t.Fatal("report leak")
+	}
+}

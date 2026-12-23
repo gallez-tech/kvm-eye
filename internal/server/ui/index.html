@@ -79,6 +79,14 @@ details summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
   .views, .controls { grid-template-columns: minmax(0, 1fr); }
   .session label { margin-left: 0; }
 }
+#boot { border-top:1px solid var(--line); margin-top:10px; padding-top:4px; }
+#boot summary { font-weight:600; }
+#bootEvents { max-height:360px; overflow:auto; margin:10px 0; padding:0; list-style:none; }
+#bootEvents li { padding:8px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+#bootEvents time { font-variant-numeric:tabular-nums; margin-right:12px; }
+#bootEvents button { margin-left:8px; }
+#bootEvents p { margin:4px 0; white-space:pre-wrap; }
+#eventQuery { min-width:0; flex:1; }
 </style>
 </head>
 <body>
@@ -111,6 +119,17 @@ details summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
       <button id="releaseControl" hidden>Release</button>
       <button id="takeControl" hidden>Take control</button>
     </div>
+    <details id="boot">
+      <summary>Boot monitor and event history <span class="muted" id="bootSummary"></span></summary>
+      <div class="row"><button id="watchBoot" disabled>Watch reboot</button><span id="bootState" role="status"></span><a id="exportReport" download>Download diagnostics</a></div>
+      <p class="muted" id="bootHelp">Start watching before restarting the computer. Watching never sends power commands. OCR and SSH observations are estimates.</p>
+      <form class="row" id="eventSearch">
+        <select id="eventScope" aria-label="Event scope"><option value="all">All events</option><option value="last">Latest boot</option></select>
+        <input id="eventQuery" type="text" aria-label="Search events" placeholder="Search OCR and events" maxlength="160">
+        <button>Search</button>
+      </form>
+      <ol id="bootEvents"></ol>
+    </details>
     <details id="inspect" hidden>
       <summary>Read text and verify actions</summary>
       <div id="inspectGrid">
@@ -766,5 +785,6 @@ api("api/activity").then(list => list.forEach(ev => addAct(ev, false))).catch(()
 })();
 </script>
 <script src="console.js"></script>
+<script src="boot.js"></script>
 </body>
 </html>

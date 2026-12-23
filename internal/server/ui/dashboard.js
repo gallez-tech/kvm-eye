@@ -68,7 +68,7 @@ function createTile(machine) {
     else link.hidden = link.classList.contains("open");
     link.setAttribute("aria-label", "Open " + machine.name);
   }
-  if(machine.repair) el.querySelector(".edit").textContent="Repair";
+  if (machine.repair) el.querySelector(".edit").textContent = "Repair";
   el.querySelector(".edit").onclick = () => openWizard(machine);
   const copy = el.querySelector(".copy");
   copy.hidden = !machine.ready;
@@ -110,6 +110,15 @@ function render(items) {
   }
   items.forEach((m, i) => {
     const {el} = tiles.get(m.id) || createTile(m);
+    const h = m.health;
+    el.querySelector(".health").textContent = h ? [
+      "Power " + h.power, h.ssh !== "disabled" && "SSH " + h.ssh,
+      h.tcp === "open" && h.latency_ms + " ms",
+      h.frame && Math.max(0,Math.floor((Date.now()-Date.parse(h.frame))/1000)) + "s since frame",
+      h.session && (h.outcome || h.stage),
+      h.last_ready && "Last ready " + new Date(h.last_ready).toLocaleString(),
+      !["disk","memory"].includes(h.storage) && "Storage " + h.storage
+    ].filter(Boolean).join(" · ") : "";
     const c = m.control;
     const owner = c.held ? (c.by === "mcp" ? "Reserved by MCP" : "Reserved by browser") : c.busy ? "In use" : "Shared control";
     el.querySelector("small").textContent = m.id + "  ·  " + owner;
@@ -199,6 +208,9 @@ function draft() {
   const d = {revision:editing?.revision || "", connections:{}};
   for (const field of ["name","id","video","input","camera","history"]) d[field] = $(field).value.trim();
   d.settings = {};
+  if ($("archive").value) d.settings.archive = true;
+  d.connections.sshHost = $("sshHost").value.trim();
+  d.clearSSH = $("clearSSH").checked;
   for (const id of Object.keys(advanced)) {
     const field = $(id);
     const value = field.value.trim();
@@ -229,7 +241,7 @@ function setStep(n) {
   if (n === 2) {
     $("reviewName").textContent = m.name;
     $("summary").textContent = sources(m) + "\nHistory · " + $("history").selectedOptions[0].textContent +
-      Object.entries(m.settings).map(([id,value]) => "\n" + advanced[id] + " · " + value).join("") +
+      Object.entries(m.settings).map(([id,value]) => "\n" + (id==="archive" ? "Event storage · Disk" : advanced[id] + " · " + value)).join("") +
       "\nMCP · " + location.origin + "/machines/" + m.id + "/mcp";
   }
   fieldsets.forEach((id, i) => {
@@ -251,6 +263,10 @@ function openWizard(machine, showSettings = false) {
   $("wizard").reset();
   $("advanced").open = showSettings || !!machine?.settings;
   fillSettings(machine?.settings);
+  $("archive").value = machine?.settings?.archive ? "disk" : "";
+  $("clearSSH").parentElement.hidden = !machine?.sshConfigured;
+  $("sshHost").disabled = false;
+  $("sshHost").placeholder = machine?.sshConfigured ? "Saved · leave blank to keep" : "desktop.local";
   $("wizard").hidden = false;
   $("title").textContent = machine ? "Edit machine" : !tiles.size ? "Set up your first machine" : "Add a machine";
   $("remove").hidden = $("editHint").hidden = $("restart").hidden = !machine;
@@ -287,6 +303,12 @@ function busy() {
 
 async function save(remove) {
   if (saving || checking) return;
+  if (!remove && editing?.settings?.archive) {
+    const d = draft();
+    const changed = !d.settings.archive || d.clearSSH || ["video","input","camera"].some(k => d[k] !== editing[k]) ||
+      ["video","input","camera","jetkvm","sshHost"].some(k => d.connections[k]);
+    if (changed && !confirm("Disabling storage or changing the machine’s addresses deletes its previous event archive. Continue?")) return;
+  }
   saving = true;
   busy();
   $("error").textContent = "";
@@ -332,7 +354,7 @@ $("test").onclick = async () => {
   } finally { checking = null; busy(); }
 };
 $("remove").onclick = () => {
-  if (confirm("Remove " + editing.name + " and its saved connections? Active clients will disconnect.")) save(true);
+  if (confirm("Remove " + editing.name + " and its saved connections and event archive? Active clients will disconnect.")) save(true);
 };
 $("name").oninput = () => {
   if (!customID) $("id").value = $("name").value.normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]/g,"")
@@ -342,6 +364,7 @@ $("id").oninput = () => customID = true;
 $("video").onchange = () => { $("videoAddress").value = ""; pointerHint(); };
 $("camera").onchange = () => $("cameraAddress").value = "";
 $("input").onchange = pointerHint;
+$("clearSSH").onchange = e => $("sshHost").disabled = e.target.checked;
 $("clearJetToken").onchange = e => $("jetToken").disabled = e.target.checked;
 $("clearInputToken").onchange = e => $("inputToken").disabled = e.target.checked;
 $("cancel").onclick = closeWizard;

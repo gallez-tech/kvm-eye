@@ -174,3 +174,34 @@ func TestMachineSettings(t *testing.T) {
 		t.Fatal("reset did not persist", err)
 	}
 }
+
+func TestArchiveIdentity(t *testing.T) {
+	d := sampleDraft()
+	d.Settings.Archive = true
+	d.Connections.ArchiveID = "../../other"
+	d.Connections.SSHHost = "private.example"
+	p, err := d.Build(Profile{})
+	if err != nil || !revisionPattern.MatchString(p.Connections.ArchiveID) {
+		t.Fatal(err)
+	}
+	keep := Draft{Info: p.Info}
+	q, err := keep.Build(p)
+	if err != nil || q.Connections != p.Connections {
+		t.Fatal("edit changed private destination", err)
+	}
+	keep.Connections.SSHHost = "private.example:80"
+	if _, err = keep.Build(p); err == nil {
+		t.Fatal("accepted custom port")
+	}
+	keep.Connections.SSHHost = "other.example"
+	q, err = keep.Build(p)
+	if err != nil || q.Connections.ArchiveID == p.Connections.ArchiveID {
+		t.Fatal("archive followed replacement", err)
+	}
+	keep.ClearSSH = true
+	keep.Settings.Archive = false
+	q, err = keep.Build(p)
+	if err != nil || q.Connections.ArchiveID != "" || q.Connections.SSHHost != "" {
+		t.Fatal(err)
+	}
+}

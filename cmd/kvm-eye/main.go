@@ -47,6 +47,7 @@ func moduleVersion(info *debug.BuildInfo) string {
 }
 
 type config struct {
+	sshHost, archivePath                                     string
 	configPath, machine, jetToken, inputToken                string
 	noInput, useDashboard                                    bool
 	iceFile, tesseract, language, region, find               string
@@ -346,6 +347,10 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 	case "mcp":
 		go con.Eye.Run(ctx)
 		srv := c.server(con, "", log)
+		con.Boot = srv.NewMonitor()
+		monitorDone := make(chan struct{})
+		go func() { defer close(monitorDone); con.Boot.Run(ctx) }()
+		defer func() { stop(); <-monitorDone }()
 		s := mcpserver.New(ctx, con, srv.Media, srv.Activity, log)
 		if err := s.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("mcp", "err", err)
@@ -364,7 +369,7 @@ func (c *config) server(con *console.Console, auth string, log *slog.Logger) *se
 	if c.activityImages {
 		images = 60
 	}
-	s := &server.Server{Console: con, MaxUploadBytes: c.maxUploadBytes, Activity: activity.New(300, images), AuthToken: auth, Log: log, Version: version}
+	s := &server.Server{SSHHost: c.sshHost, ArchivePath: c.archivePath, Console: con, MaxUploadBytes: c.maxUploadBytes, Activity: activity.New(300, images), AuthToken: auth, Log: log, Version: version}
 	if jet := con.Controls.Jet; jet != nil {
 		s.Media = &media.Manager{KVM: jet}
 		s.KVMURL = jet.BaseURL

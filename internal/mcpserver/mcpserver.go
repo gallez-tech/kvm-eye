@@ -64,6 +64,7 @@ func NewForMachine(ctx context.Context, c *console.Console, m *media.Manager, ac
 	})
 	s := &tools{Server: server, console: c, activity: act}
 	addConsoleTools(s)
+	addBootTools(s)
 	if e.HasDisplay() {
 		addDisplayTools(s)
 	}

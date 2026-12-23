@@ -24,6 +24,11 @@ import (
 // a process-wide token must never be sent to a different machine.
 func (c config) forMachine(p machines.Profile) *config {
 	c.machine = p.ID
+	c.sshHost = p.Connections.SSHHost
+	c.archivePath = ""
+	if p.Settings.Archive {
+		c.archivePath = filepath.Join(c.configPath+".d", p.Connections.ArchiveID+".sqlite")
+	}
 	c.jetkvm, c.jetToken, c.tokenFile = p.Connections.JetKVM, p.Connections.JetToken, ""
 	c.input, c.inputToken = p.Connections.Input, p.Connections.InputToken
 	c.noInput = p.Input == "none"

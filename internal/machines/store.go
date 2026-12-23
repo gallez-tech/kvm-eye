@@ -24,7 +24,10 @@ func (inv Inventory) metadata() file {
 	f := file{Version: 1, Machines: make([]Info, 0, len(inv))}
 	for _, id := range slices.Sorted(maps.Keys(inv)) {
 		if inv[id].Settings != (Settings{}) {
-			f.Version = 2
+			f.Version = max(f.Version, 2)
+		}
+		if inv[id].Settings.Archive || inv[id].Connections.SSHHost != "" {
+			f.Version = 3
 		}
 		f.Machines = append(f.Machines, inv[id].Info)
 	}
@@ -64,8 +67,8 @@ func (s Store) load(recoverProfiles bool) (Inventory, error) {
 	if err != nil {
 		return nil, err
 	}
-	if (f.Version != 1 && f.Version != 2) || f.Machines == nil {
-		return nil, errors.New("expected a version 1 or 2 machine inventory")
+	if (f.Version < 1 || f.Version > 3) || f.Machines == nil {
+		return nil, errors.New("expected a version 1–3 machine inventory")
 	}
 	seen := map[string]bool{}
 	for _, i := range f.Machines {

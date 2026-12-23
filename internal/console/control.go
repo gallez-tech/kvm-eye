@@ -8,12 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gallez-tech/kvm-eye/internal/boot"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/kvm"
 	"github.com/gallez-tech/kvm-eye/internal/ocr"
 )
 
 type Console struct {
+	Boot                  *boot.Monitor
 	Eye                   *eye.Eye
 	Controls              kvm.Controls
 	Control               Control

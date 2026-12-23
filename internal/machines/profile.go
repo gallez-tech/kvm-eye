@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 // Zero values inherit host defaults. Keep settings comparable for Store.Save.
 type Settings struct {
+	Archive        bool   `json:"archive,omitempty"`
 	Size           string `json:"size,omitempty"`
 	FPS            int    `json:"fps,omitempty"`
 	VDOInterface   string `json:"vdoInterface,omitempty"`
@@ -65,6 +67,8 @@ type Info struct {
 // URLs can include passwords, private IPs and viewer IDs. Give them the same
 // protection as tokens, including in browser responses and diagnostic reports.
 type Connections struct {
+	SSHHost    string `json:"sshHost,omitempty"`
+	ArchiveID  string `json:"archiveID,omitempty"`
 	JetKVM     string `json:"jetkvm,omitempty"`
 	JetToken   string `json:"jetToken,omitempty"`
 	Video      string `json:"video,omitempty"`
@@ -81,6 +85,7 @@ type Profile struct {
 type Draft struct {
 	Info
 	Connections     Connections `json:"connections"`
+	ClearSSH        bool        `json:"clearSSH,omitempty"`
 	ClearJetToken   bool        `json:"clearJetToken,omitempty"`
 	ClearInputToken bool        `json:"clearInputToken,omitempty"`
 }
@@ -126,6 +131,8 @@ func feed(kind, address string, video bool) error {
 	return errors.New("unknown source type")
 }
 
+var hostname = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
+
 func (p Profile) Validate() error {
 	if !idPattern.MatchString(p.ID) {
 		return errors.New("use a machine ID of 1–48 lowercase letters, digits, hyphens or underscores, starting with a letter or digit")
@@ -145,6 +152,14 @@ func (p Profile) Validate() error {
 		}
 	}
 	c := p.Connections
+	if c.SSHHost != "" && !hostname.MatchString(c.SSHHost) {
+		if ip, err := netip.ParseAddr(c.SSHHost); err != nil || ip.Zone() != "" {
+			return errors.New("enter an SSH host name or IP without a port")
+		}
+	}
+	if p.Settings.Archive != (c.ArchiveID != "") || c.ArchiveID != "" && !revisionPattern.MatchString(c.ArchiveID) {
+		return errors.New("invalid event archive identity")
+	}
 	if p.Video == "none" && p.Input == "none" && p.Camera == "none" {
 		return errors.New("choose video, input or a panel camera")
 	}
@@ -195,6 +210,19 @@ func (d Draft) Build(old Profile) (Profile, error) {
 		c.InputToken = token(c.InputToken, prev.InputToken, c.Input == prev.Input, d.ClearInputToken)
 	} else {
 		c.Input, c.InputToken = "", ""
+	}
+	c.SSHHost = strings.TrimSpace(c.SSHHost)
+	if d.ClearSSH {
+		c.SSHHost = ""
+	} else if c.SSHHost == "" {
+		c.SSHHost = prev.SSHHost
+	}
+	c.ArchiveID = ""
+	if d.Settings.Archive {
+		c.ArchiveID = prev.ArchiveID
+		if c.ArchiveID == "" || c.Video != prev.Video || c.Camera != prev.Camera || c.JetKVM != prev.JetKVM || c.Input != prev.Input || c.SSHHost != prev.SSHHost {
+			c.ArchiveID = rand.Text()
+		}
 	}
 	p := Profile{d.Info, c}
 	return p, p.Validate()

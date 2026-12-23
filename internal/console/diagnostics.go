@@ -109,3 +109,8 @@ func (c *Console) Diagnose(ctx context.Context) Diagnostics {
 	}
 	return r
 }
+
+// Report deliberately excludes machine names, addresses, errors, OCR and images.
+func (c *Console) Report() map[string]any {
+	return map[string]any{"health": c.Boot.Status(), "video": c.VideoKind, "camera": c.CameraKind, "ocr": c.OCR != nil && c.OCR.Available, "vision": vision.Available, "control": c.Control.Status(Owner{})}
+}

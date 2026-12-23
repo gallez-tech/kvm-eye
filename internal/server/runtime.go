@@ -24,6 +24,8 @@ func (s *Server) Start(parent context.Context) *Runtime {
 	wait := s.StartFeeds(ctx, nil)
 	var workers sync.WaitGroup
 	workers.Go(func() { s.Eye.Run(ctx) })
+	s.Boot = s.NewMonitor()
+	workers.Go(func() { s.Boot.Run(ctx) })
 	var id string
 	if s.Machine != nil {
 		id = s.Machine.ID

@@ -100,7 +100,7 @@ input[type=checkbox] { accent-color:var(--accent); }
     <div class="info">
       <div class="row"><h2></h2><span class="state"></span></div>
       <small></small>
-      <p class="sources"></p>
+      <p class="sources"></p><p class="health muted"></p>
       <div class="row actions"><a class="open">Open console</a><button class="copy push">Copy MCP</button><button class="edit">Edit</button></div>
     </div>
   </article>
@@ -119,6 +119,9 @@ input[type=checkbox] { accent-color:var(--accent); }
       <label>Panel camera<select id="camera"><option value="none">Off</option><option value="v4l2">USB webcam (V4L2)</option><option value="http">HTTP JPEG or MJPEG</option><option value="vdo">VDO.Ninja</option></select><small>Optional. Use it to see a laptop’s built-in screen.</small></label>
       <label>Screen history<select id="history"><option value="">Use server default</option><option value="0s">Off</option><option value="2m">2 minutes</option><option value="10m">10 minutes</option><option value="30m">30 minutes</option></select><small>Changed frames stay in memory while this machine runs.</small></label>
     </div>
+    <label>Event storage<select id="archive"><option value="">Memory only</option><option value="disk">Save on this server for up to 7 days</option></select>
+      <small>Disk recording continuously saves changed screenshots, OCR text, activity and connection events. Anyone with console access can see them. Limit of 64 MiB or 2,000 events per machine.</small>
+    </label>
     <p id="pointerHint" class="warn" hidden>JetKVM pointer input needs its own video for matching coordinates. Keyboard control still works.</p>
     <details id="advanced">
       <summary>Advanced settings</summary>
@@ -149,6 +152,8 @@ input[type=checkbox] { accent-color:var(--accent); }
       <label class="clear"><input type="checkbox" id="clearInputToken"> Remove saved token</label></div>
     </div>
     <label id="cameraField"><span></span><input id="cameraAddress" spellcheck="false" autocomplete="off"><small></small></label>
+    <label>SSH readiness host (optional)<input id="sshHost" placeholder="desktop.local" spellcheck="false"><small>Enter the computer being restarted. Checks TCP port 22 for an SSH banner without signing in.</small></label>
+    <label class="clear" hidden><input type="checkbox" id="clearSSH"> Remove saved SSH host</label>
     <p>Connection details are stored in private files on this server. The dashboard never displays saved links or tokens.</p>
   </fieldset>
   <fieldset id="review" hidden>
