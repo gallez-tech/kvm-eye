@@ -40,7 +40,7 @@ type liveSettings struct {
 
 // Server holds the parts of kvm-eye.
 type Server struct {
-	streaming            atomic.Bool
+	jetCancel            atomic.Pointer[context.CancelCauseFunc]
 	SSHHost, ArchivePath string
 	live                 atomic.Pointer[liveSettings]
 	*console.Console

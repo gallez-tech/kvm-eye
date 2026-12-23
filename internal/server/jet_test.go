@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gallez-tech/kvm-eye/internal/console"
 	"github.com/gallez-tech/kvm-eye/internal/eye"
 	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
 )
@@ -20,11 +21,17 @@ func TestJetOptIn(t *testing.T) {
 	h := s.Handler()
 	web(t, h, "", "POST", "/api/jet/live", "{}", 409)
 	body := `{"confirm":true}`
+	_, done, err := c.Control.Begin(t.Context(), console.Owner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	web(t, h, "", "POST", "/api/jet/live", body, 409)
+	done()
 	c.Control.Stop(true)
 	web(t, h, "", "POST", "/api/jet/live", body, 409)
 	c.Control.Stop(false)
 	web(t, h, "", "POST", "/api/jet/live", body, 502)
-	if s.streaming.Load() {
+	if s.jetCancel.Load() != nil {
 		t.Fatal("failed stream retained")
 	}
 	if allowed("viewer", "POST", "/api/jet/live") || allowed("operator", "POST", "/api/jet/live") {

@@ -20,7 +20,7 @@
   };
   button.onclick = async () => {
     if (jetRequest) return jetRequest.abort();
-    if (retired || !confirm("Start WebRTC? This may disconnect another JetKVM viewer.")) return;
+    if (retired || !confirm("Start WebRTC? This may disconnect another JetKVM viewer. Starting or ending the stream can interrupt typing and release held keys.")) return;
     const session = $("jetSession").value;
     $("jetSession").value = "";
     jetRequest = new AbortController();
@@ -32,11 +32,15 @@
     $("hdmiStats").textContent = "";
     try {
       const result = await fetch("api/jet/live", {
-        method:"POST", headers:{"Content-Type":"application/json","X-KVM-Revision":revision || ""},
+        method:"POST", headers:{"Content-Type":"application/json","X-KVM-Revision":revision || "","X-KVM-Control":controlToken},
         body:JSON.stringify({session,confirm:true}), signal:jetRequest.signal
       });
       if (result.status === 412) retire();
-      if (!result.ok) throw new Error((await result.json()).error || result.statusText);
+      if (!result.ok) {
+        const message = (result.headers.get("Content-Type")||"").includes("json") ?
+          (await result.json()).error : await result.text();
+        throw new Error(message || result.statusText);
+      }
       const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
       let pending = "";
       while (!retired) {
@@ -47,6 +51,7 @@
         if (end < 0) continue;
         const frame = JSON.parse(pending.slice(pending.lastIndexOf("\n",end-1)+1,end));
         pending = pending.slice(end+1);
+        if (frame.error) throw new Error(frame.error);
         img.src = "data:image/jpeg;base64," + frame;
         img.dataset.live = "true";
         $("hdmiStats").textContent = "WebRTC · H.264 · up to 24 FPS";

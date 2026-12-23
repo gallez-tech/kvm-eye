@@ -129,6 +129,11 @@ func (s *Server) access(mux *http.ServeMux) http.Handler {
 		switch a.Action {
 		case "stop", "resume":
 			s.Control.Stop(a.Action == "stop")
+			if a.Action == "stop" {
+				if cancel := s.jetCancel.Load(); cancel != nil {
+					(*cancel)(console.ErrStopped)
+				}
+			}
 		case "approve", "deny":
 			if !s.Control.Decide(a.ID, a.Action == "approve") {
 				httpErr(w, errors.New("request expired"), 409)

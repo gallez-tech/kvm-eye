@@ -249,7 +249,7 @@ kvm-eye mcp -machine desktop
 
 The console uses snapshots by default. On a machine with JetKVM video, an administrator can open **WebRTC · experimental** and **Check device features** to query available codecs, video sleep, DC power and VNC viewer count. Missing or restricted firmware methods are skipped.
 
-**Start live view** can disconnect another JetKVM viewer. The host needs FFmpeg and a direct network route to the device. For a password-protected device, use the value of its local web session cookie (`authToken` or `__Secure-authToken` over HTTPS). This is a sensitive credential, separate from a `jk_` API token. Use trusted connections to both services. The field is cleared on submission and kvm-eye does not persist the cookie. Leave it empty for a device without a password.
+**Start live view** can disconnect another JetKVM viewer. Starting and ending the stream can interrupt typing or release keys on the device. Wait for input to finish first. A busy controller or another owner's reservation blocks startup. The host needs FFmpeg and a direct network route to the device. For a password-protected device, use the value of its local web session cookie (`authToken` or `__Secure-authToken` over HTTPS). This is a sensitive credential, separate from a `jk_` API token. Use trusted connections to both services. The field is cleared on submission and kvm-eye does not persist the cookie. Leave it empty for a device without a password.
 
 Go receives H.264 over WebRTC and FFmpeg decodes the video for the current tab at up to 24 FPS. Closing or hiding the tab ends the session. Failure returns to snapshots without taking over again. Other tabs, MCP and boot monitoring continue using the existing sources. Tested against a simulated JetKVM peer. Physical hardware and latency remain unverified.
 
@@ -754,7 +754,7 @@ a picture (OCR, display waits and verified input) return HTTP 501 immediately.
 | `POST /api/display/wait/{change,region,stable,black,hdmi}` | JSON wait options. Returns metadata or HTTP 408 on timeout. |
 | `GET /api/access` | Account name, role, input stop and visible ATX approval. |
 | `POST /api/safety` | Administrator action `stop`, `resume`, `approve` or `deny` in the JSON `action` field. Include request `id` for decisions. |
-| `POST /api/jet/live` | Administrator only. Send `{"confirm":true}` with optional `session` cookie value for a single WebRTC takeover. Each line contains a JSON string with one base64 JPEG. Close the request to disconnect. |
+| `POST /api/jet/live` | Administrator only. Send `{"confirm":true}` with optional `session` cookie value for a single WebRTC takeover. Each line contains a JSON string with one base64 JPEG. A terminal JSON object with an `error` field indicates failure. Close the request to disconnect. |
 | `GET /api/boot`, `POST /api/boot`, `DELETE /api/boot` | Inspect, start or stop observation. |
 | `GET /api/events`, `GET /api/events/{id}` | Newest 100 events with optional `q` and `last=1`, or a retained JPEG. |
 | `GET /api/diagnostics/export` | Download a redacted JSON health report. |

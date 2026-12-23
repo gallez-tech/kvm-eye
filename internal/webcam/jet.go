@@ -20,7 +20,7 @@ import (
 // another viewer, so never reconnect without an explicit user request.
 func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 	if _, err := c.ffmpeg(); err != nil {
-		return err
+		return errors.New("JetKVM live view requires FFmpeg (set -ffmpeg)")
 	}
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
@@ -53,8 +53,8 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 	}
 	defer ws.Close()
 	ws.SetReadLimit(1 << 20)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	defer context.AfterFunc(ctx, func() { ws.Close() })()
 	var setting webrtc.SettingEngine
 	// Restrict host candidates to the signaling route, including on hosts
@@ -65,12 +65,12 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 	}
 	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(setting)).NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	defer pc.Close()
 	tr, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
 	if err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	var codecs []webrtc.RTPCodecParameters
 	for _, codec := range tr.Receiver().GetParameters().Codecs {
@@ -79,31 +79,32 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 		}
 	}
 	if err = tr.SetCodecPreferences(codecs); err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	if _, err = pc.CreateDataChannel("rpc", nil); err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	var started atomic.Bool
 	pc.OnTrack(func(t *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		if !started.CompareAndSwap(false, true) {
 			return
 		}
-		defer cancel()
-		_ = c.decodeTrack(ctx, t, pc)
+		if err := c.decodeTrack(ctx, t, pc); err != nil {
+			cancel(errors.New("JetKVM H.264 decoder stopped, check FFmpeg and video signal"))
+		}
 	})
 	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
 		if s == webrtc.PeerConnectionStateFailed || s == webrtc.PeerConnectionStateDisconnected {
-			cancel()
+			cancel(errors.New("JetKVM ICE connection lost"))
 		}
 	})
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	gathered := webrtc.GatheringCompletePromise(pc)
 	if err = pc.SetLocalDescription(offer); err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	select {
 	case <-ctx.Done():
@@ -112,10 +113,10 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 	}
 	data, err := json.Marshal(pc.LocalDescription())
 	if err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	if err = ws.WriteJSON(map[string]any{"type": "offer", "data": map[string]string{"sd": base64.StdEncoding.EncodeToString(data)}}); err != nil {
-		return err
+		return errors.New("JetKVM WebRTC negotiation failed")
 	}
 	for {
 		var msg struct {
@@ -124,7 +125,16 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 			Data  json.RawMessage
 		}
 		if err = ws.ReadJSON(&msg); err != nil {
-			return err
+			if cause := context.Cause(ctx); cause != nil {
+				return cause
+			}
+			switch {
+			case websocket.IsCloseError(err, 4003):
+				return errors.New("JetKVM local session expired")
+			case websocket.IsCloseError(err, 4421):
+				return errors.New("JetKVM rejected the host name")
+			}
+			return errors.New("JetKVM signaling connection closed")
 		}
 		if len(msg.Error) > 0 {
 			return errors.New("JetKVM rejected session")
@@ -137,15 +147,12 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 				return errors.New("invalid JetKVM answer")
 			}
 			if err = pc.SetRemoteDescription(answer); err != nil {
-				return err
+				return errors.New("JetKVM WebRTC negotiation failed")
 			}
 		case "new-ice-candidate":
 			var candidate webrtc.ICECandidateInit
-			if err = json.Unmarshal(msg.Data, &candidate); err != nil {
-				return err
-			}
-			if err = pc.AddICECandidate(candidate); err != nil {
-				return err
+			if json.Unmarshal(msg.Data, &candidate) != nil || candidate.Candidate == "" || pc.AddICECandidate(candidate) != nil {
+				c.log.Warn("skipping invalid JetKVM ICE candidate")
 			}
 		case "error", "session-ended":
 			return errors.New("JetKVM ended session")
