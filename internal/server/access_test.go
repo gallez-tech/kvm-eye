@@ -2,12 +2,17 @@ package server
 
 import (
 	"context"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/gallez-tech/kvm-eye/internal/jetkvm"
+	"github.com/gallez-tech/kvm-eye/internal/mcpserver"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type accessTransport string
@@ -82,5 +87,55 @@ func TestRoles(t *testing.T) {
 	r.Body.Close()
 	if r.StatusCode < 400 {
 		t.Fatal("foreign session accepted")
+	}
+}
+
+func TestOperatorATXApprovalOverMCP(t *testing.T) {
+	var sent atomic.Int32
+	jet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/api/rpc" && strings.Contains(string(body), `"method":"setATXPowerAction"`) {
+			if !strings.Contains(string(body), `"action":"reset"`) {
+				t.Error("wrong action")
+			}
+			sent.Add(1)
+		}
+		io.WriteString(w, `{"result":{}}`)
+	}))
+	t.Cleanup(jet.Close)
+	c := testConsole(t, &testInput{}, false)
+	c.Controls.Jet = jetkvm.New(jet.URL, "jk_test")
+	s := &Server{Console: c, Log: slog.Default(), AuthToken: `{"accounts":[{"name":"root","role":"admin","token":"aaaaaaaaaaaaaaaaaaaaaaaa"},{"name":"bot","role":"operator","token":"oooooooooooooooooooooooo"}]}`}
+	s.MCP = mcpserver.New(t.Context(), c, nil, nil, s.Log)
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	client := mcp.NewClient(&mcp.Implementation{Name: "bot", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: &http.Client{Transport: accessTransport(strings.Repeat("o", 24))}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	args := map[string]any{"action": "reset"}
+	call(t, cs, "atx_action", args, true)
+	pending := c.Control.Pending()
+	if pending.User != "bot" || sent.Load() != 0 {
+		t.Fatal(pending)
+	}
+	admin := http.Client{Transport: accessTransport(strings.Repeat("a", 24))}
+	resp, err := admin.Post(srv.URL+"/api/safety", "application/json", strings.NewReader(`{"action":"approve","id":"`+pending.ID+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 204 || sent.Load() != 0 {
+		t.Fatal("approval must not send input")
+	}
+	if status := call(t, cs, "control_status", nil, false); !strings.Contains(status, `"approved":true`) {
+		t.Fatal(status)
+	}
+	call(t, cs, "atx_action", args, false)
+	call(t, cs, "atx_action", args, true)
+	if sent.Load() != 1 {
+		t.Fatal("expected exactly one action")
 	}
 }
