@@ -23,8 +23,10 @@
     if(stopped && capturing) setCapture(false);
     $("watchBoot").hidden=role==="viewer";
     const p=a.pending;
+    if (approvalID && !p.id && role==="operator") toast("Power request cleared, denied or expired.");
     approvalID=p.id;
-    $("approval").hidden=role!=="admin"||!p.id;
+    $("approve").hidden=$("deny").hidden=role!=="admin";
+    $("approval").hidden=!p.id;
     $("request").textContent=p.id?p.user+" requests "+p.action+" · "+(p.approved?"approved once":"awaiting approval"):"";
     $("approve").disabled=!!p.approved;
   }
@@ -32,7 +34,7 @@
     const blocked = stopped || role==="viewer" || (s.held && !s.yours);
     if (!s.yours) controlToken = "";
     $("controlState").className = "chip " + (blocked ? "warn" : s.yours ? "ok" : "");
-    $("controlState").textContent = s.yours ? "This tab" : blocked ? (s.by === "mcp" ? "MCP session" : "Another browser") : "Shared";
+    $("controlState").textContent = stopped ? "Input stopped" : role==="viewer" ? "View only" : s.yours ? "This tab" : blocked ? (s.by === "mcp" ? "MCP session" : "Another browser") : "Shared";
     $("controlDetail").textContent = [
       s.held && "Until " + new Date(s.expires_at).toLocaleTimeString(),
       s.busy && "Operation in progress",
@@ -45,12 +47,17 @@
     $("takeControl").hidden = stopped || role!=="admin" || (!blocked && !(s.busy && !s.held));
     if (blocked && capturing) setCapture(false);
     const editable = [
-      $("displayMode"), $("detectBtn").closest(".row"), $("verifyControls"),
-      ...["captureBtn", "atxRow", "mediaInfo", "usbApply", "rpcBtn"].map(id => $(id).closest(".panel"))
+      $("verifyControls"),
+      ...["captureBtn", "atxRow"].map(id => $(id).closest(".panel"))
     ];
     for (const el of editable) {
       el.inert = blocked;
       el.setAttribute("aria-disabled", String(blocked));
+    }
+    for (const el of [$("displayMode"),$("detectBtn").closest(".row"),$("wakeBtn"),$("wolBtn"),
+      ...["mediaInfo","usbApply","rpcBtn"].map(id=>$(id).closest(".panel"))]) {
+      el.inert = blocked || role!=="admin";
+      el.setAttribute("aria-disabled",String(el.inert));
     }
     $("hdmiView").inert = blocked;
     $("camView").inert = blocked;

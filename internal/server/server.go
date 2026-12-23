@@ -199,7 +199,8 @@ func (s *Server) logged(tool string, h http.HandlerFunc) http.HandlerFunc {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, code: 200}
 		h(rec, r)
-		s.Activity.Add(activity.Event{Source: "web", Tool: name, Error: rec.code >= 400, Duration: float64(time.Since(start).Microseconds()) / 1000}, nil)
+		user, _ := identity(r)
+		s.Activity.Add(activity.Event{Source: "web", Client: user, Tool: name, Error: rec.code >= 400, Duration: float64(time.Since(start).Microseconds()) / 1000}, nil)
 	}
 }
 
@@ -448,7 +449,7 @@ func (s *Server) inputTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, role := identity(r); role != "admin" && tool == "power" {
-		httpErr(w, errors.New("use the console power approval flow"), 403)
+		httpErr(w, errors.New("administrator required for direct power input. JetKVM operators can request ATX approval"), 403)
 		return
 	}
 	msg, err := s.Controls.Send(r.Context(), tool, args)

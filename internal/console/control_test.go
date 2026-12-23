@@ -2,6 +2,7 @@ package console
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,5 +90,22 @@ func TestApprovalBoundToAction(t *testing.T) {
 	c.Stop(true)
 	if c.Pending().ID != "" || c.Power("bot", "reset") == nil {
 		t.Fatal("stop did not clear pending power")
+	}
+}
+
+func TestApprovalReplacement(t *testing.T) {
+	var c Control
+	_ = c.Power("a", "reset")
+	id := c.Pending().ID
+	if err := c.Power("b", "reset"); err == nil || !strings.Contains(err.Error(), "another") {
+		t.Fatal(err)
+	}
+	_ = c.Power("a", "power-long")
+	if c.Decide(id, true) {
+		t.Fatal("obsolete approval accepted")
+	}
+	c.approval.Until = time.Now().Add(time.Second)
+	if !c.Decide(c.Pending().ID, true) || time.Until(c.Pending().Until) < 55*time.Second {
+		t.Fatal("short window")
 	}
 }

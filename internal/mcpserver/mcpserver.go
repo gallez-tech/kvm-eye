@@ -89,7 +89,7 @@ func NewForMachine(ctx context.Context, c *console.Console, m *media.Manager, ac
 		})
 	}
 	if controls.Jet != nil {
-		addMutation(s, "atx_action", "Request an ATX power-short, power-long or reset action. Operators must resubmit once after explicit administrator approval. Never retry automatically.", func(ctx context.Context, a struct {
+		addMutation(s, "atx_action", "Request an ATX power-short, power-long or reset action. Operators must resubmit once after explicit administrator approval. Check control_status for pending approval. Never retry automatically.", func(ctx context.Context, a struct {
 			Action string `json:"action"`
 		}) (*mcp.CallToolResult, error) {
 			switch a.Action {
@@ -244,6 +244,9 @@ func (s *tools) record(name string, mutation bool, h mcp.ToolHandler) mcp.ToolHa
 			if ip := req.Session.InitializeParams(); ip != nil && ip.ClientInfo != nil {
 				ev.Client = ip.ClientInfo.Name
 			}
+		}
+		if req.Extra != nil && req.Extra.TokenInfo != nil {
+			ev.Client = req.Extra.TokenInfo.UserID
 		}
 		var img []byte
 		if res != nil {

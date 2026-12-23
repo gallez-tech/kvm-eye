@@ -55,12 +55,7 @@
     showAlerts();
     if(alerts && window.Notification && Notification.permission==="default") await Notification.requestPermission();
   };
-  async function update(method = "GET") {
-    const n = ++serial;
-    try {
-      const h = await api("api/boot", {method});
-      if (n !== serial) return;
-      const state=[h.stage,h.outcome,h.video==="no signal"?"No signal":"",h.tcp==="unreachable"?"SSH unreachable":""].filter(Boolean).join(" · ");
+  function notify(state){
       if(alerts && previous && state!==previous) {
         toast(state);
         if(document.hidden && window.Notification && Notification.permission==="granted"){
@@ -68,6 +63,14 @@
         }
       }
       previous=state;
+  }
+  async function update(method = "GET") {
+    const n = ++serial;
+    try {
+      const h = await api("api/boot", {method,signal:AbortSignal.timeout(10000)});
+      if (n !== serial) return;
+      const state=[h.stage,h.outcome,h.video==="no signal"?"No signal":"",h.tcp==="unreachable"?"SSH unreachable":""].filter(Boolean).join(" · ");
+      notify(state);
       watching = h.watching;
       watch.textContent = watching ? "Stop watching" : "Watch reboot";
       watch.disabled = false;
@@ -75,7 +78,7 @@
       $("bootSummary").textContent = h.session ? " · " + (h.outcome || h.stage) + " · " + elapsed + "s" : "";
       $("bootState").textContent = ["Power " + h.power, "Video " + h.video, "SSH " + h.ssh, "Storage " + h.storage].join(" · ");
       if (panel.open) await events();
-    } catch (e) { $("bootState").textContent = e.message; }
+    } catch (e) { if(n!==serial)return; if(method==="GET")notify("Service unreachable"); $("bootState").textContent = e.message; }
   }
   watch.onclick = async () => {
     watch.disabled = true;

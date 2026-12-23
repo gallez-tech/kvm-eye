@@ -18,6 +18,9 @@ type account struct{ Name, Role, Token string }
 
 func accounts(raw string) ([]account, error) {
 	if !strings.HasPrefix(raw, "{") {
+		if strings.ContainsAny(raw, " \t\n\r") || strings.HasPrefix(raw, "[") || strings.HasPrefix(raw, "\"") || strings.HasPrefix(raw, "\ufeff") || strings.HasPrefix(raw, "#") {
+			return nil, errors.New("expected a single token without whitespace or a JSON accounts object")
+		}
 		return []account{{"local", "admin", raw}}, nil
 	}
 	var cfg struct{ Accounts []account }
@@ -91,6 +94,11 @@ func (s *Server) auth(next http.Handler) http.Handler {
 				r.Header.Set("Authorization", "Bearer "+tok)
 			}
 		}
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="kvm-eye"`)
+			http.Error(w, "Open the page once with ?token=… or send Authorization: Bearer …", 401)
+			return
+		}
 		checked.ServeHTTP(w, r)
 	})
 }
@@ -107,7 +115,11 @@ func allowed(role, method, path string) bool {
 func (s *Server) access(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc("GET /api/access", func(w http.ResponseWriter, r *http.Request) {
 		name, role := identity(r)
-		writeJSON(w, map[string]any{"name": name, "role": role, "stopped": s.Control.Status(console.Owner{}).Stopped, "pending": s.Control.Pending()})
+		pending := s.Control.Pending()
+		if role != "admin" && pending.User != name {
+			pending = console.Approval{}
+		}
+		writeJSON(w, map[string]any{"name": name, "role": role, "stopped": s.Control.Status(console.Owner{}).Stopped, "pending": pending})
 	})
 	mux.HandleFunc("POST /api/safety", func(w http.ResponseWriter, r *http.Request) {
 		var a struct{ Action, ID string }
@@ -126,7 +138,8 @@ func (s *Server) access(mux *http.ServeMux) http.Handler {
 			httpErr(w, errors.New("unknown safety action"), 400)
 			return
 		}
-		s.Activity.Add(activity.Event{Source: "web", Tool: "safety_" + a.Action, Time: time.Now()}, nil)
+		name, _ := identity(r)
+		s.Activity.Add(activity.Event{Source: "web", Client: name, Tool: "safety_" + a.Action, Time: time.Now()}, nil)
 		w.WriteHeader(204)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

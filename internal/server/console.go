@@ -31,7 +31,7 @@ func errorCode(err error) int {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return http.StatusRequestTimeout
-	case errors.Is(err, console.ErrBusy), errors.Is(err, console.ErrReserved):
+	case errors.Is(err, console.ErrStopped), errors.Is(err, console.ErrBusy), errors.Is(err, console.ErrReserved):
 		return http.StatusConflict
 	case errors.Is(err, ocr.ErrUnavailable), errors.Is(err, console.ErrNoDisplay):
 		return http.StatusServiceUnavailable

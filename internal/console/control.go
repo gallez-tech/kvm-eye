@@ -221,6 +221,7 @@ func (c *Control) Decide(id string, approve bool) bool {
 	}
 	if approve {
 		c.approval.Approved = true
+		c.approval.Until = time.Now().Add(time.Minute)
 	} else {
 		c.approval = Approval{}
 	}
@@ -238,9 +239,11 @@ func (c *Control) Power(user, action string) error {
 		return ErrStopped
 	}
 	a := c.approval
-	if time.Now().After(a.Until) {
+	if time.Now().After(a.Until) || (a.User == user && !a.Approved && a.Action != action) {
 		c.approval = Approval{ID: rand.Text(), User: user, Action: action, Until: time.Now().Add(time.Minute)}
-	} else if a.User == user && a.Action == action && a.Approved {
+	} else if a.User != user || a.Action != action {
+		return errors.New("another power request is pending until " + a.Until.Format(time.RFC3339))
+	} else if a.Approved {
 		c.approval = Approval{}
 		return nil
 	}

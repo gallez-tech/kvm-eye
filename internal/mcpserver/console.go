@@ -52,8 +52,17 @@ func addConsoleTools(s *tools) {
 		}
 		return jsonResult(c.Control.Status(o), nil)
 	})
-	register(s, "control_status", "Check control ownership, expiration and whether an operation is in progress.", false, func(_ context.Context, o console.Owner, _ struct{}) (*mcp.CallToolResult, error) {
-		return jsonResult(c.Control.Status(o), nil)
+	register(s, "control_status", "Check control ownership, expiration and any pending ATX approval for this operator.", false, func(ctx context.Context, o console.Owner, _ struct{}) (*mcp.CallToolResult, error) {
+		result := struct {
+			console.Status
+			Pending *console.Approval `json:"pending,omitempty"`
+		}{Status: c.Control.Status(o)}
+		if user, ok := ctx.Value(operatorKey{}).(string); ok {
+			if pending := c.Control.Pending(); pending.User == user {
+				result.Pending = &pending
+			}
+		}
+		return jsonResult(result, nil)
 	})
 	if !c.Eye.HasDisplay() {
 		return
