@@ -84,6 +84,7 @@ details summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
 <body>
 <header>
   <a href="/" id="allMachines" hidden>All machines</a>
+  <a id="machineSettings" hidden>Settings</a>
   <h1 id="machineName">kvm-eye</h1><code id="machineID" class="muted"></code>
   <div class="chips" id="chips"><span class="chip">loading…</span></div>
   <div style="flex:1"></div>
@@ -414,6 +415,8 @@ function configureSources(s) {
   const caps = s.capabilities;
   if (s.machine) {
     const label = s.machine.name === s.machine.id ? s.machine.id : s.machine.name + " (" + s.machine.id + ")";
+    $("machineSettings").href = "/?edit=" + encodeURIComponent(s.machine.id);
+    $("machineSettings").hidden = false;
     $("machineName").textContent = s.machine.name;
     $("machineName").title = s.machine.id;
     $("machineID").textContent = s.machine.name === s.machine.id ? "" : s.machine.id;
@@ -605,7 +608,8 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("keyup", (e) => { if (!capturing) return; e.preventDefault(); sendKey(e.code, false); });
 window.addEventListener("blur", () => { if (capturing) setCapture(false); });
-$("allMachines").onclick = async event => {
+$("machineSettings").onclick = $("allMachines").onclick = async event => {
+  const destination = event.currentTarget.href;
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
   event.preventDefault();
   setCapture(false);
@@ -613,7 +617,7 @@ $("allMachines").onclick = async event => {
   if (controlToken) {
     try { await api("api/control", {method:"DELETE"}); } catch { /* reservation expires independently */ }
   }
-  location.assign("/");
+  location.assign(destination);
 };
 
 document.querySelectorAll("[data-keys]").forEach(b => b.onclick = () => api("api/input/press_key", { json: { keys: b.dataset.keys } }).then(() => toast("Sent " + b.dataset.keys)).catch(e => toast(e.message, true)));

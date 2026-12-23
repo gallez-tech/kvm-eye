@@ -70,3 +70,19 @@ func TestTesseract(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMachineLanguages(t *testing.T) {
+	base := &Engine{Status: Status{Available: true, Language: "eng"}, installed: []string{"eng", "fra"}, slot: make(chan struct{}, 1)}
+	both := base.WithLanguage("eng+fra")
+	if !both.Available || both.slot != base.slot || both.Language != "eng+fra" {
+		t.Fatal("expected shared OCR limit and separate languages")
+	}
+	for _, lang := range []string{"none", "spa", "--bad"} {
+		if e := base.WithLanguage(lang); e.Available || e.Reason == "" {
+			t.Fatal("unexpected OCR status", e.Status)
+		}
+	}
+	if !base.Available || base.Language != "eng" || New(t.Context(), "none", "eng").WithLanguage("fra").Available {
+		t.Fatal("host defaults changed")
+	}
+}

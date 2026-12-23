@@ -68,6 +68,7 @@ function createTile(machine) {
     else link.hidden = link.classList.contains("open");
     link.setAttribute("aria-label", "Open " + machine.name);
   }
+  if(machine.repair) el.querySelector(".edit").textContent="Repair";
   el.querySelector(".edit").onclick = () => openWizard(machine);
   const copy = el.querySelector(".copy");
   copy.hidden = !machine.ready;
@@ -132,7 +133,15 @@ async function refresh() {
     $("scope").textContent = result.authRequired ? "Token protected" : "Local access";
     $("overview").hidden = false;
     render(result.machines);
-    if (first && !result.machines.length) openWizard(null);
+    if (first) {
+      const id = new URLSearchParams(location.search).get("edit");
+      if (id) {
+        history.replaceState(null, "", "/");
+        const machine = result.machines.find(m => m.id === id);
+        if (machine) openWizard(machine, true);
+        else $("notice").textContent = "This machine is no longer available.";
+      } else if (!result.machines.length) openWizard(null);
+    }
     first = false;
   } catch (e) {
     $("notice").textContent = e.message + " Retrying…";
@@ -151,6 +160,7 @@ function hasJet(m) { return m && (m.video === "jetkvm" || m.input === "jetkvm");
 
 function connectionFields(m) {
   function show(id, visible, saved, placeholder) {
+    if (editing?.repair) saved = false;
     const input = $(id);
     input.disabled = !visible;
     input.required = visible && !saved;
@@ -175,9 +185,25 @@ function connectionFields(m) {
   }
 }
 
+const advanced = {
+  size:"USB size", fps:"Capture FPS", vdoInterface:"VDO.Ninja interface", ocrLang:"OCR",
+  confidence:"Confidence (%)", uploadMiB:"Upload limit (MiB)", activityImages:"Activity screenshots"
+};
+
+function fillSettings(settings = {}) {
+  for (const id of Object.keys(advanced)) $(id).value = settings[id] || "";
+}
+$("resetAdvanced").onclick = () => fillSettings();
+
 function draft() {
   const d = {revision:editing?.revision || "", connections:{}};
   for (const field of ["name","id","video","input","camera","history"]) d[field] = $(field).value.trim();
+  d.settings = {};
+  for (const id of Object.keys(advanced)) {
+    const field = $(id);
+    const value = field.value.trim();
+    if (value) d.settings[id] = field.type === "number" ? Number(value) : value;
+  }
   if (hasJet(d)) {
     d.connections.jetkvm = $("jetkvm").value.trim();
     d.connections.jetToken = $("jetToken").value;
@@ -203,6 +229,7 @@ function setStep(n) {
   if (n === 2) {
     $("reviewName").textContent = m.name;
     $("summary").textContent = sources(m) + "\nHistory · " + $("history").selectedOptions[0].textContent +
+      Object.entries(m.settings).map(([id,value]) => "\n" + advanced[id] + " · " + value).join("") +
       "\nMCP · " + location.origin + "/machines/" + m.id + "/mcp";
   }
   fieldsets.forEach((id, i) => {
@@ -216,11 +243,14 @@ function setStep(n) {
 }
 
 let customID = false;
-function openWizard(machine) {
+function openWizard(machine, showSettings = false) {
   editing = machine;
+  $("editHint").textContent = machine?.repair ? "Connection details are missing or invalid. Re-enter addresses and credentials to repair this machine." : "Leave saved fields blank to keep them. Changing a controller address clears its saved token.";
   customID = !!machine;
   $("overview").hidden = $("copy").hidden = true;
   $("wizard").reset();
+  $("advanced").open = showSettings || !!machine?.settings;
+  fillSettings(machine?.settings);
   $("wizard").hidden = false;
   $("title").textContent = machine ? "Edit machine" : !tiles.size ? "Set up your first machine" : "Add a machine";
   $("remove").hidden = $("editHint").hidden = $("restart").hidden = !machine;

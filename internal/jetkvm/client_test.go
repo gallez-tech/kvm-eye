@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -118,8 +119,8 @@ func TestScreenshotNoSignal(t *testing.T) {
 func TestUploadResumes(t *testing.T) {
 	f, c := setup(t)
 	data := []byte("0123456789")
-	var last int64
-	err := c.Upload(context.Background(), "x.iso", bytes.NewReader(data), int64(len(data)), func(done, total int64) { last = done })
+	var last atomic.Int64
+	err := c.Upload(context.Background(), "x.iso", bytes.NewReader(data), int64(len(data)), func(done, total int64) { last.Store(done) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestUploadResumes(t *testing.T) {
 	if got := f.uploaded.String(); got != "3456789" {
 		t.Fatalf("uploaded %q", got)
 	}
-	if last != 10 {
+	if last := last.Load(); last != 10 {
 		t.Fatalf("progress ended at %d", last)
 	}
 }

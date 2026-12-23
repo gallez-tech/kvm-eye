@@ -265,13 +265,16 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 	}
 	store := machines.Store(c.configPath)
 	if c.machine != "" {
-		profiles, err := store.Load()
+		profiles, err := store.Dashboard()
 		if err != nil {
 			return failed(err)
 		}
 		p, ok := profiles[c.machine]
 		if !ok {
 			return failed(fmt.Errorf("machine %q not found in %s", c.machine, store))
+		}
+		if p.Broken {
+			return failed(errors.New("repair this machine in the dashboard"))
 		}
 		c = c.forMachine(p)
 	}
@@ -291,14 +294,7 @@ func run(parent context.Context, cmd string, args []string, c *config, log *slog
 		}
 		build := func(p machines.Profile, reuse *console.Console) (*server.Server, error) {
 			machineLog := log.With("machine", p.ID)
-			con, err := c.profileDevices(p, engine, reuse, machineLog)
-			if err != nil {
-				return nil, err
-			}
-			srv := c.server(con, auth, machineLog)
-			srv.Machine = &p.Info
-			srv.KVMURL = ""
-			return srv, nil
+			return c.profileServer(p, engine, reuse, auth, machineLog)
 		}
 		d, err := server.NewDashboard(ctx, store, build, auth, version, log)
 		if err != nil {

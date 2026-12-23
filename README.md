@@ -222,7 +222,11 @@ Run `kvm-eye serve` with no device options. Each saved machine has a stable ID a
 2. Select video, input, an optional camera and optional in-memory screen history. Use **None** for input to disable the machine's control and JetKVM administration endpoints.
 3. Enter the addresses and credentials. Use the same JetKVM address for its video and input. For VDO.Ninja use a viewer URL or stream ID. For USB use `/dev/videoN` or a stable `/dev/v4l/by-id/` or `/dev/v4l/by-path/` device.
 4. **Test connections** checks selected feeds, JetKVM access and HTTP controller reachability without sending keys, clicks or power commands. An HTTP `OPTIONS` response cannot confirm that a particular input will be accepted. Saving an offline machine is allowed.
-5. Select **Add machine**. Use **Open console**, **Copy MCP** or **Edit** on its preview. Edits take effect immediately and retire that machine's open sessions, reservations and in-memory recordings. Reopen its console and reconnect MCP clients. Other machines keep running.
+5. Select **Add machine**. Use **Open console**, **Copy MCP** or **Edit** on its preview. Changing only the name or upload cap keeps the console running. Other saves take effect immediately and retire that machine's open sessions, reservations and in-memory recordings. Reopen its console and reconnect MCP clients. Other machines keep running.
+
+**Machine settings.** Open **Edit** on a machine card or **Settings** inside its console. Under **Advanced settings**, choose USB resolution, capture FPS, VDO.Ninja network interface, Tesseract languages (such as `eng+fra` or `none`), YOLO confidence, activity screenshots and the upload limit in MiB. Select **Continue** to review connections and **Save changes** to apply the settings immediately. The same saved options apply to CLI commands using `-machine`.
+
+Blank values inherit server defaults. **Use server defaults** clears advanced overrides without erasing connections or changing screen history. The server upload limit always applies. Listening address, authentication, executable and file paths, and logging stay under the server operator’s control. Before downgrading to v0.4.0, clear advanced overrides on all machines because its reader rejects unknown settings.
 
 **Storage.** The default inventory is `$XDG_CONFIG_HOME/kvm-eye/machines.json`, normally `~/.config/kvm-eye/machines.json`. Set `-config /path/to/machines.json` or `KVM_EYE_CONFIG` to change it. Connection details, including private viewer URLs and tokens, live in separate mode-0600 JSON files under `machines.json.d/`. They are plaintext files protected by OS permissions. Back up the inventory and the adjacent directory together and keep both private. Edits leave blank saved fields unchanged. Changing a controller address drops its previous token. Removing a machine deletes its saved connection file. Calibration is stored separately under the machine ID.
 
@@ -734,3 +738,7 @@ go run ./cmd/visiontest webcam.jpg outdir [model.onnx] [hdmi.jpg]
 ## License
 
 MIT
+
+### Configuration recovery (v0.4.1)
+
+A missing, invalid or overly permissive connection file disables just its machine. Choose **Repair** and re-enter its addresses and tokens. A malformed inventory or duplicate ID still stops startup. The next save writes version 2 when advanced settings are present and returns to version 1 when all overrides are cleared. The adjacent `machines.json.bak` holds the previous non-secret inventory. Use it as a reference for recovery. Back up the entire configuration directory privately to preserve credentials.

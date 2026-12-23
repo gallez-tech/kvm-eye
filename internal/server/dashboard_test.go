@@ -209,3 +209,64 @@ func TestDashboardAccess(t *testing.T) {
 	}
 	dashboardReq(t, h, "GET", "/machines/test/?token=secret", "", "", "", 303)
 }
+
+func TestDashboardSettingsEdit(t *testing.T) {
+	d, _ := dashboard(t, "")
+	h := d.Handler()
+	p := saveMachine(t, h, "desktop", "")
+	const body = `{"id":"desktop","name":"Desktop","video":"http","input":"http","camera":"none","settings":{"fps":15,"ocrLang":"eng+fra","uploadMiB":500}}`
+	const path = "/api/machines/desktop"
+	dashboardReq(t, h, "PUT", path, p.Revision, "", strings.Replace(body, "15", "999", 1), 400)
+	dashboardReq(t, h, "PUT", path, p.Revision, "", body, 200)
+	inv, err := d.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := inv[p.ID]
+	if saved.Settings != (machines.Settings{FPS: 15, OCRLang: "eng+fra", UploadMiB: 500}) || saved.Connections.InputToken != "private" {
+		t.Fatal("settings edit lost options or credentials")
+	}
+	listed := dashboardReq(t, h, "GET", "/api/machines", "", "", "", 200).Body.String()
+	var result struct {
+		Machines []machines.Info `json:"machines"`
+	}
+	if strings.Contains(listed, "private") || json.Unmarshal([]byte(listed), &result) != nil || len(result.Machines) != 1 || result.Machines[0] != saved.Info {
+		t.Fatal("unexpected settings response")
+	}
+}
+
+func TestRepairAndLiveEdit(t *testing.T) {
+	d, _ := dashboard(t, "")
+	h := d.Handler()
+	a := saveMachine(t, h, "a", "")
+	b := saveMachine(t, h, "b", "")
+	rt := d.active["a"]
+	dashboardReq(t, h, "PUT", "/api/machines/a", a.Revision, "", `{"id":"a","name":"Renamed","video":"http","input":"http","camera":"none","settings":{"uploadMiB":1}}`, 200)
+	if rt != d.active["a"] || rt.ctx.Err() != nil {
+		t.Fatal("rename retired live machine")
+	}
+	dashboardReq(t, h, "GET", "/machines/a/api/status?revision="+a.Revision, "", "", "", 200)
+	d.Close()
+	if err := os.Remove(string(d.store) + ".d/" + b.Revision + ".json"); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewDashboard(t.Context(), d.store, d.build, "", "test", slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if restored.active["a"] == nil || restored.active["b"] != nil || !restored.profiles["b"].Broken {
+		t.Fatal("failed to isolate damaged profile")
+	}
+	saveMachine(t, restored.Handler(), "b", b.Revision)
+	if restored.active["b"] == nil {
+		t.Fatal("repair failed")
+	}
+	if _, err := d.store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(string(d.store) + ".bak")
+	if err != nil || bytes.Contains(data, []byte("private")) {
+		t.Fatal("invalid backup")
+	}
+}

@@ -27,8 +27,9 @@ type Status struct {
 
 type Engine struct {
 	Status
-	path string
-	slot chan struct{}
+	path      string
+	slot      chan struct{}
+	installed []string
 }
 
 // New probes once at startup. Missing OCR never prevents other tools from running.
@@ -38,10 +39,7 @@ func New(ctx context.Context, binary, lang string) *Engine {
 		e.Reason = "disabled"
 		return e
 	}
-	if len(lang) > 80 || !langPattern.MatchString(lang) {
-		e.Reason = "invalid OCR language"
-		return e
-	}
+
 	path, err := exec.LookPath(binary)
 	if err != nil {
 		e.Reason = "Tesseract executable not found"
@@ -56,9 +54,32 @@ func New(ctx context.Context, binary, lang string) *Engine {
 		return e
 	}
 	_, languages, _ := strings.Cut(string(out), "\n")
-	installed := strings.Fields(languages)
+	e.installed = strings.Fields(languages)
+	return e.WithLanguage(lang)
+}
+
+func ValidLanguage(lang string) bool { return len(lang) <= 80 && langPattern.MatchString(lang) }
+
+// WithLanguage shares the startup probe and process limit across machines.
+func (base *Engine) WithLanguage(lang string) *Engine {
+	if base == nil {
+		return nil
+	}
+	e := &Engine{Status: Status{Language: lang}, path: base.path, slot: base.slot, installed: base.installed}
+	if lang == "none" {
+		e.Reason = "disabled"
+		return e
+	}
+	if !ValidLanguage(lang) {
+		e.Reason = "invalid OCR language"
+		return e
+	}
+	if base.installed == nil {
+		e.Reason = base.Reason
+		return e
+	}
 	for _, l := range strings.Split(lang, "+") {
-		if !slices.Contains(installed, l) {
+		if !slices.Contains(e.installed, l) {
 			e.Reason = "missing language data for " + l
 			return e
 		}

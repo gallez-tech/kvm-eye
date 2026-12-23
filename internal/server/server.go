@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,8 +33,14 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
+type liveSettings struct {
+	info  machines.Info
+	limit int64
+}
+
 // Server holds the parts of kvm-eye.
 type Server struct {
+	live atomic.Pointer[liveSettings]
 	*console.Console
 	Machine        *machines.Info
 	streams        streamMonitor
@@ -294,6 +301,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			"input": s.Controls.Input != nil, "pointer": s.Controls.Pointer, "jetkvm": s.Controls.Jet != nil, "media": s.Media != nil,
 		},
 	}
+	if live := s.live.Load(); live != nil {
+		rep.Machine = &live.info
+	}
 	q, at, pinned, qerr := s.Eye.Quad()
 	rep.Quad, rep.Pinned, rep.QuadError = q, pinned, qerr
 	if !at.IsZero() {
@@ -487,6 +497,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		limit := s.MaxUploadBytes
+		if live := s.live.Load(); live != nil {
+			limit = live.limit
+		}
 		if limit <= 0 {
 			limit = DefaultMaxUploadBytes
 		}

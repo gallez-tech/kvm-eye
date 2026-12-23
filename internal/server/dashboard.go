@@ -33,12 +33,15 @@ type Dashboard struct {
 }
 
 func NewDashboard(ctx context.Context, store machines.Store, build BuildMachine, auth, version string, log *slog.Logger) (*Dashboard, error) {
-	profiles, err := store.Load()
+	profiles, err := store.Dashboard()
 	if err != nil {
 		return nil, err
 	}
 	d := &Dashboard{ctx: ctx, store: store, build: build, web: &Server{AuthToken: auth, Version: version, Log: log}, profiles: profiles, active: make(map[string]*Runtime)}
 	for id, p := range profiles {
+		if p.Broken {
+			continue
+		}
 		s, err := build(p, nil)
 		if err != nil {
 			// Keep the editor available if an optional dependency went away.
@@ -96,6 +99,7 @@ func LocalAddress(address string) bool {
 
 type summary struct {
 	machines.Info
+	Repair  bool           `json:"repair,omitempty"`
 	Ready   bool           `json:"ready"`
 	Control console.Status `json:"control"`
 }
@@ -105,7 +109,7 @@ func (d *Dashboard) list(w http.ResponseWriter, _ *http.Request) {
 	items := make([]summary, 0, len(d.profiles))
 	for _, id := range slices.Sorted(maps.Keys(d.profiles)) {
 		rt := d.active[id]
-		item := summary{Info: d.profiles[id].Info, Ready: rt != nil}
+		item := summary{Info: d.profiles[id].Info, Ready: rt != nil, Repair: d.profiles[id].Broken}
 		if rt != nil {
 			item.Control = rt.server.Control.Status(console.Owner{})
 		}
@@ -136,7 +140,7 @@ func (d *Dashboard) route(w http.ResponseWriter, r *http.Request) {
 		if rev == "" && r.Method == http.MethodGet {
 			rev = r.URL.Query().Get("revision")
 		}
-		if (rev != "" || r.Method != http.MethodGet && r.Method != http.MethodHead) && rev != p.Revision {
+		if (rev != "" || r.Method != http.MethodGet && r.Method != http.MethodHead) && rev != p.Revision && rev != rt.server.Machine.Revision {
 			httpErr(w, machines.ErrConflict, http.StatusPreconditionFailed)
 			return
 		}
@@ -240,6 +244,14 @@ func (d *Dashboard) editMachine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Never hold the routing lock over disk I/O, device shutdown or setup.
+	if rt != nil && replacement != nil && compatible(old, *replacement) {
+		d.mu.Lock()
+		rt.server.live.Store(&liveSettings{replacement.Info, srv.MaxUploadBytes})
+		d.profiles = next
+		d.mu.Unlock()
+		writeJSON(w, replacement.Info)
+		return
+	}
 	if rt != nil {
 		rt.Close()
 	}
@@ -264,4 +276,14 @@ func (d *Dashboard) editMachine(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusCreated
 	}
 	writeJSONStatus(w, code, replacement.Info)
+}
+
+// Keep the original console revision valid only while its devices and
+// permissions are unchanged. Inventory revisions still guard concurrent edits.
+func compatible(old, next machines.Profile) bool {
+	if old.Name == next.Name && old.Settings.UploadMiB == next.Settings.UploadMiB {
+		return false
+	}
+	old.Revision, old.Name, old.Settings.UploadMiB = next.Revision, next.Name, next.Settings.UploadMiB
+	return old == next
 }

@@ -55,7 +55,7 @@ func TestSavedMachineOverridesAmbientDevices(t *testing.T) {
 		t.Fatal("ambient device should keep direct mode")
 	}
 	log := slog.New(slog.DiscardHandler)
-	con, err := cfg.profileDevices(p, nil, nil, log)
+	con, err := cfg.profileServer(p, nil, nil, "", log)
 	if err != nil || !con.Eye.HasVideo() || con.Eye.Cam != nil || con.Controls.Input != nil || con.Controls.Jet != nil || con.Controls.Pointer || !con.Eye.Display.Enabled() {
 		t.Fatal("view-only profile leaked controller capabilities", err)
 	}
@@ -74,18 +74,18 @@ func TestProbeReusesCamera(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	running, err := cfg.profileDevices(p, nil, nil, log)
+	running, err := cfg.profileServer(p, nil, nil, "", log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	probe, err := cfg.profileDevices(p, nil, running, log)
+	probe, err := cfg.profileServer(p, nil, running.Console, "", log)
 	if err != nil || len(probe.Feeds()) != 1 || probe.Feeds()[0] != running.Feeds()[0] {
 		t.Fatal("duplicate USB receiver", err)
 	}
 	// No receiver should have to start for this probe.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	wait := probe.StartFeeds(ctx, running)
+	wait := probe.StartFeeds(ctx, running.Console)
 	wait()
 	if ctx.Err() != nil {
 		t.Fatal("borrowed camera was started again")
@@ -114,5 +114,24 @@ func TestDashboardCLI(t *testing.T) {
 		if !strings.Contains(completion, "machine") || !strings.Contains(completion, "config") {
 			t.Fatal("missing completion", shell)
 		}
+	}
+}
+
+func TestMachineSettingsOverrides(t *testing.T) {
+	_, cfg := flags("serve")
+	cfg.maxUploadBytes = 50 << 20
+	cfg.activityImages = true
+	original := *cfg
+	p := machines.Profile{Info: machines.Info{ID: "test", Settings: machines.Settings{
+		Size: "640x480", FPS: 12, VDOInterface: "auto", Confidence: 65, OCRLang: "fra", UploadMiB: 80, ActivityImages: "off",
+	}}}
+	c := cfg.forMachine(p)
+	if c.size != "640x480" || c.fps != 12 || c.vdoInterface != "auto" || c.minConf != 0.65 || c.language != "fra" || c.maxUploadBytes != 50<<20 || c.activityImages {
+		t.Fatal("incorrect overrides")
+	}
+	p.Settings = machines.Settings{UploadMiB: 3, OCRLang: "none"}
+	c = cfg.forMachine(p)
+	if c.maxUploadBytes != 3<<20 || c.tesseract != "none" || !c.activityImages || c.fps != original.fps || *cfg != original {
+		t.Fatal("settings leaked or failed to inherit host defaults")
 	}
 }

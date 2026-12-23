@@ -134,3 +134,43 @@ func TestCorruptInventoryCannotLoadSecretPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestMachineSettings(t *testing.T) {
+	for _, invalid := range []Settings{
+		{Size: "900x0"}, {Size: "../../file"}, {FPS: -1}, {FPS: 241}, {VDOInterface: "an interface"},
+		{OCRLang: "--config"}, {ActivityImages: "yes"}, {Confidence: 101}, {UploadMiB: -1},
+	} {
+		draft := sampleDraft()
+		draft.Settings = invalid
+		if _, err := draft.Build(Profile{}); err == nil {
+			t.Errorf("accepted %+v", invalid)
+		}
+	}
+	store := Store(filepath.Join(t.TempDir(), "inventory.json"))
+	draft := sampleDraft()
+	draft.Settings = Settings{Size: "1280x720", FPS: 15, VDOInterface: "auto", OCRLang: "eng+fra", ActivityImages: "off", Confidence: 70, UploadMiB: 64}
+	old, err := draft.Build(Profile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(nil, old.ID, &old); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Load()
+	if err != nil || loaded[old.ID] != old {
+		t.Fatal("settings did not survive reload", err)
+	}
+	edit := Draft{Info: loaded[old.ID].Info}
+	edit.Settings = Settings{}
+	next, err := edit.Build(old)
+	if err != nil || next.Connections != old.Connections {
+		t.Fatal("settings reset changed saved connections", err)
+	}
+	if _, err := store.Save(loaded, old.ID, &next); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = store.Load()
+	if err != nil || loaded[old.ID] != next {
+		t.Fatal("reset did not persist", err)
+	}
+}

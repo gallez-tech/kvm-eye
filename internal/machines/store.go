@@ -23,6 +23,9 @@ type file struct {
 func (inv Inventory) metadata() file {
 	f := file{Version: 1, Machines: make([]Info, 0, len(inv))}
 	for _, id := range slices.Sorted(maps.Keys(inv)) {
+		if inv[id].Settings != (Settings{}) {
+			f.Version = 2
+		}
 		f.Machines = append(f.Machines, inv[id].Info)
 	}
 	return f
@@ -49,7 +52,9 @@ func (s Store) private(revision string) string {
 	return filepath.Join(string(s)+".d", revision+".json")
 }
 
-func (s Store) Load() (Inventory, error) {
+func (s Store) Load() (Inventory, error)      { return s.load(false) }
+func (s Store) Dashboard() (Inventory, error) { return s.load(true) }
+func (s Store) load(recoverProfiles bool) (Inventory, error) {
 	var f file
 	inv := Inventory{}
 	err := read(string(s), &f)
@@ -59,12 +64,12 @@ func (s Store) Load() (Inventory, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f.Version != 1 || f.Machines == nil {
-		return nil, errors.New("expected a version 1 machine inventory")
+	if (f.Version != 1 && f.Version != 2) || f.Machines == nil {
+		return nil, errors.New("expected a version 1 or 2 machine inventory")
 	}
 	seen := map[string]bool{}
 	for _, i := range f.Machines {
-		if !revisionPattern.MatchString(i.Revision) || seen[i.Revision] || inv[i.ID].ID != "" {
+		if !idPattern.MatchString(i.ID) || !revisionPattern.MatchString(i.Revision) || seen[i.Revision] || inv[i.ID].ID != "" {
 			return nil, errors.New("invalid or duplicate machine revision or ID")
 		}
 		seen[i.Revision] = true
@@ -72,13 +77,16 @@ func (s Store) Load() (Inventory, error) {
 		path := s.private(i.Revision)
 		st, err := os.Lstat(path)
 		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
-			return nil, fmt.Errorf("machine %q needs a private connection file (mode 0600) in %s.d", i.ID, s)
+			err = errors.New("missing or unsafe connection file (mode 0600 required)")
+		} else if err = read(path, &p.Connections); err == nil {
+			err = p.Validate()
 		}
-		if err := read(path, &p.Connections); err != nil {
-			return nil, err
-		}
-		if err := p.Validate(); err != nil {
-			return nil, fmt.Errorf("machine %q: %w", i.ID, err)
+		if err != nil {
+			if !recoverProfiles {
+				return nil, fmt.Errorf("machine %q: %w", i.ID, err)
+			}
+			p.Connections = Connections{}
+			p.Broken = true
 		}
 		inv[i.ID] = p
 	}
@@ -105,7 +113,7 @@ func (s Store) Save(current Inventory, id string, replacement *Profile) (Invento
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return nil, err
 	}
-	latest, err := s.Load()
+	latest, err := s.Dashboard()
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +121,14 @@ func (s Store) Save(current Inventory, id string, replacement *Profile) (Invento
 		return nil, ErrConflict
 	}
 
-	next := maps.Clone(current)
+	// Keep the previous non-secret configuration only. A backup must
+	// never preserve a removed token or become a source of credentials.
+	if len(latest) > 0 {
+		if err := writeFile(string(s)+".bak", latest.metadata()); err != nil {
+			return nil, err
+		}
+	}
+	next := latest
 	old := current[id]
 	if replacement == nil {
 		delete(next, id)

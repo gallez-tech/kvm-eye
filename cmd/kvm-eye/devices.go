@@ -15,6 +15,7 @@ import (
 	"github.com/gallez-tech/kvm-eye/internal/kvm"
 	"github.com/gallez-tech/kvm-eye/internal/machines"
 	"github.com/gallez-tech/kvm-eye/internal/ocr"
+	"github.com/gallez-tech/kvm-eye/internal/server"
 	"github.com/gallez-tech/kvm-eye/internal/vision"
 	"github.com/gallez-tech/kvm-eye/internal/webcam"
 )
@@ -35,6 +36,34 @@ func (c config) forMachine(p machines.Profile) *config {
 	}
 	if p.History != "" {
 		c.history, _ = time.ParseDuration(p.History)
+	}
+	s := p.Settings
+	if s.Size != "" {
+		c.size = s.Size
+	}
+	if s.FPS != 0 {
+		c.fps = s.FPS
+	}
+	if s.VDOInterface != "" {
+		c.vdoInterface = s.VDOInterface
+	}
+	if s.OCRLang != "" {
+		c.language = s.OCRLang
+		if s.OCRLang == "none" {
+			c.tesseract = "none"
+		}
+	}
+	if s.Confidence != 0 {
+		c.minConf = float64(s.Confidence) / 100
+	}
+	if s.ActivityImages != "" {
+		c.activityImages = s.ActivityImages == "on"
+	}
+	if s.UploadMiB > 0 {
+		if c.maxUploadBytes <= 0 {
+			c.maxUploadBytes = server.DefaultMaxUploadBytes
+		}
+		c.maxUploadBytes = min(c.maxUploadBytes, int64(s.UploadMiB)<<20)
 	}
 	return &c
 }
@@ -123,8 +152,9 @@ func (c *config) devices(snapshot string, engine *ocr.Engine, reuse *console.Con
 	return &console.Console{Eye: e, Controls: controls, VideoKind: videoKind, CameraKind: camKind, FFmpeg: c.ffmpeg, OCR: engine}, nil
 }
 
-func (c config) profileDevices(p machines.Profile, engine *ocr.Engine, reuse *console.Console, log *slog.Logger) (*console.Console, error) {
-	con, err := c.forMachine(p).devices("", engine, reuse, log)
+func (c config) profileServer(p machines.Profile, engine *ocr.Engine, reuse *console.Console, auth string, log *slog.Logger) (*server.Server, error) {
+	cfg := c.forMachine(p)
+	con, err := cfg.devices("", engine.WithLanguage(cfg.language), reuse, log)
 	if err != nil {
 		return nil, err
 	}
@@ -132,5 +162,8 @@ func (c config) profileDevices(p machines.Profile, engine *ocr.Engine, reuse *co
 	if !matches(con.VideoKind, p.Video) || !matches(con.CameraKind, p.Camera) {
 		return nil, errors.New("source type does not match the address, use VDO.Ninja for viewer links")
 	}
-	return con, nil
+	srv := cfg.server(con, auth, log)
+	srv.Machine = &p.Info
+	srv.KVMURL = ""
+	return srv, nil
 }

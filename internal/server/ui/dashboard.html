@@ -53,6 +53,9 @@ input:not([type=checkbox]), select { width:100%; margin-top:5px; padding:9px 10p
 input[readonly] { color:var(--muted); }
 input[type=checkbox] { accent-color:var(--accent); }
 .clear { font-size:13px; margin-top:6px; font-weight:400; }
+#advanced { border-top:1px solid var(--line); padding-top:16px; }
+#advanced summary { cursor:pointer; font-weight:600; color:var(--accent); }
+#advanced p, #advanced .fields { margin-top:14px; }
 #bottom { padding-top:18px; margin-top:24px; border-top:1px solid var(--line); }
 #result, #summary { background:var(--bg); padding:14px; border-radius:8px; white-space:pre-line; line-height:1.7; overflow-wrap:anywhere; }
 #review button { justify-self:start; }
@@ -117,6 +120,20 @@ input[type=checkbox] { accent-color:var(--accent); }
       <label>Screen history<select id="history"><option value="">Use server default</option><option value="0s">Off</option><option value="2m">2 minutes</option><option value="10m">10 minutes</option><option value="30m">30 minutes</option></select><small>Changed frames stay in memory while this machine runs.</small></label>
     </div>
     <p id="pointerHint" class="warn" hidden>JetKVM pointer input needs its own video for matching coordinates. Keyboard control still works.</p>
+    <details id="advanced">
+      <summary>Advanced settings</summary>
+      <p>Leave fields blank to use server defaults. These settings apply only to this machine.</p>
+      <div class="fields">
+        <label>USB capture size<input id="size" pattern="[1-9][0-9]{0,3}x[1-9][0-9]{0,3}" placeholder="1920x1080" title="Width x height, for example 1920x1080"><small>Use a supported MJPEG resolution.</small></label>
+        <label>Capture rate (FPS)<input id="fps" type="number" min="1" max="240" placeholder="30"><small>Applies to USB, HTTP snapshots and VDO.Ninja. Viewer limits are separate.</small></label>
+        <label>VDO.Ninja interface<input id="vdoInterface" maxlength="15" placeholder="auto or eth0" spellcheck="false"><small>Use auto for the default route or enter an interface on the server.</small></label>
+        <label>OCR languages<input id="ocrLang" maxlength="80" placeholder="eng" spellcheck="false"><small>Use installed Tesseract codes such as eng+fra, or none to disable OCR.</small></label>
+        <label>Detection confidence (%)<input id="confidence" type="number" min="1" max="100" placeholder="25"><small>Minimum confidence for YOLO panel detection with the vision build.</small></label>
+        <label>Upload limit (MiB)<input id="uploadMiB" type="number" min="1" max="2147483647" placeholder="Server limit"><small>The server’s maximum still applies.</small></label>
+        <label>Activity screenshots<select id="activityImages"><option value="">Use server default</option><option value="off">Off</option><option value="on">Keep up to 60</option></select><small>Stores MCP screenshots in memory. Other console users can see them.</small></label>
+      </div>
+      <p><button type="button" id="resetAdvanced">Use server defaults</button></p>
+    </details>
   </fieldset>
   <fieldset id="connections" hidden>
     <p id="editHint" hidden>Leave a saved field blank to keep it. Changing a controller address clears its saved token unless you enter a new one.</p>
@@ -140,7 +157,7 @@ input[type=checkbox] { accent-color:var(--accent); }
     <p>Test video and JetKVM access without sending input. You can also save an offline machine and let it reconnect.</p>
     <button type="button" id="test">Test connections</button>
     <div id="result" role="status" hidden></div>
-    <p id="restart" class="warn" hidden>Saving disconnects this machine’s viewers and agents and clears its in-memory history. Other machines keep running.</p>
+    <p id="restart" class="warn" hidden>Changing just the name or upload limit keeps sessions running. Other saves disconnect viewers and agents and clear in-memory history. Other machines keep running.</p>
   </fieldset>
   <div id="error" class="bad" role="alert"></div>
   <div id="bottom" class="row">

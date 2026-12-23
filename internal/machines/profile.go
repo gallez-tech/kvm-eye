@@ -12,16 +12,54 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gallez-tech/kvm-eye/internal/ocr"
 )
 
+// Zero values inherit host defaults. Keep settings comparable for Store.Save.
+type Settings struct {
+	Size           string `json:"size,omitempty"`
+	FPS            int    `json:"fps,omitempty"`
+	VDOInterface   string `json:"vdoInterface,omitempty"`
+	OCRLang        string `json:"ocrLang,omitempty"`
+	Confidence     int    `json:"confidence,omitempty"`
+	ActivityImages string `json:"activityImages,omitempty"`
+	UploadMiB      int    `json:"uploadMiB,omitempty"`
+}
+
+var sizePattern = regexp.MustCompile(`^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$`)
+var interfacePattern = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)
+
+func (s Settings) validate() error {
+	switch {
+	case s.Size != "" && !sizePattern.MatchString(s.Size):
+		return errors.New("use a capture size such as 1920x1080")
+	case s.FPS < 0 || s.FPS > 240:
+		return errors.New("capture rate must be 1–240 FPS or zero to inherit")
+	case s.VDOInterface != "" && !interfacePattern.MatchString(s.VDOInterface):
+		return errors.New("use auto or a network interface name such as eth0")
+	case s.OCRLang != "" && !ocr.ValidLanguage(s.OCRLang):
+		return errors.New("use OCR language codes such as eng or eng+fra")
+	case s.Confidence < 0 || s.Confidence > 100:
+		return errors.New("detection confidence must be 1–100 percent or zero to inherit")
+	case s.ActivityImages != "" && s.ActivityImages != "on" && s.ActivityImages != "off":
+		return errors.New("invalid activity screenshot setting")
+	case s.UploadMiB < 0 || s.UploadMiB > 2147483647:
+		return errors.New("invalid upload limit in MiB")
+	}
+	return nil
+}
+
 type Info struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Revision string `json:"revision"`
-	Video    string `json:"video"`
-	Input    string `json:"input"`
-	Camera   string `json:"camera"`
-	History  string `json:"history,omitempty"`
+	Broken   bool     `json:"-"`
+	Settings Settings `json:"settings,omitzero"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Revision string   `json:"revision"`
+	Video    string   `json:"video"`
+	Input    string   `json:"input"`
+	Camera   string   `json:"camera"`
+	History  string   `json:"history,omitempty"`
 }
 
 // URLs can include passwords, private IPs and viewer IDs. Give them the same
@@ -98,6 +136,9 @@ func (p Profile) Validate() error {
 	if !revisionPattern.MatchString(p.Revision) {
 		return errors.New("invalid machine revision")
 	}
+	if err := p.Settings.validate(); err != nil {
+		return err
+	}
 	if p.History != "" {
 		if t, err := time.ParseDuration(p.History); err != nil || t < 0 {
 			return errors.New("history must be a nonnegative duration such as 2m")
@@ -134,6 +175,7 @@ func (p Profile) Validate() error {
 // Build keeps blank connection fields on edit. A saved token must never
 // follow a changed address, including in a connection test.
 func (d Draft) Build(old Profile) (Profile, error) {
+	d.Broken = false
 	d.Name = strings.TrimSpace(d.Name)
 	d.Revision = rand.Text()
 	c, prev := d.Connections, old.Connections
