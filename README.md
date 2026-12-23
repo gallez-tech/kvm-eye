@@ -4,7 +4,7 @@ Manage several computers from one Web console or connect an AI agent to a specif
 
 ## Quick start
 
-Boot monitoring and disk recording require v0.5.0 or a local build from this checkout. See [Watch a reboot](#watch-a-reboot).
+You can [watch a reboot](#watch-a-reboot), [set up roles](#access-and-alerts-v060) or [enable browser OCR and experimental WebRTC](#live-jetkvm-video-and-browser-ocr-v070).
 
 On Linux x86-64 or ARM64, install the latest portable binary and start the dashboard.
 
@@ -56,7 +56,7 @@ For a JetKVM desktop, leave **Panel camera** off and use the [device API token](
 - Building from source needs Go 1.27.4+. For vision, add a C++17 compiler
   and OpenCV 5 (Arch Linux `pacman -S opencv`) or use `-tags opencv4` with
   OpenCV 4.6. Setting `CGO_ENABLED=0` builds the portable version.
-- VDO.Ninja requires FFmpeg. Screen text features require Tesseract with the
+- VDO.Ninja and JetKVM live view require FFmpeg. Host OCR requires Tesseract with the
   chosen language data. Both are optional and work with all release builds.
 
 HTTP image uploads default to a 16 GiB limit. Set `-max-upload-bytes` to change it. Local file paths bypass this staging limit. Only one upload runs at a time.
@@ -77,9 +77,9 @@ kvm-eye serve
 To inspect the script before running it and pin both the script and the binary to this release, use the following commands.
 
 ```sh
-curl -fsSLo install.sh https://raw.githubusercontent.com/gallez-tech/kvm-eye/v0.4.0/install.sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/gallez-tech/kvm-eye/v0.7.0/install.sh
 less install.sh
-sh install.sh --version v0.4.0 --dir "$HOME/.local/bin"
+sh install.sh --version v0.7.0 --dir "$HOME/.local/bin"
 ```
 
 Pass `--vision` for local screen detection, correction and comparison. Install matching shared libraries first. The default portable build handles JetKVM, independent video, VDO.Ninja, raw camera frames, OCR, MCP and the dashboard without OpenCV.
@@ -116,8 +116,8 @@ Download a matching archive and `checksums.txt` from the same [GitHub release](h
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"
-  base=https://github.com/gallez-tech/kvm-eye/releases/download/v0.4.0
-  archive=kvm-eye_0.4.0_linux_amd64_nocv.tar.gz
+  base=https://github.com/gallez-tech/kvm-eye/releases/download/v0.7.0
+  archive=kvm-eye_0.7.0_linux_amd64_nocv.tar.gz
   curl -fsSLO "$base/$archive"
   curl -fsSLO "$base/checksums.txt"
   sha256sum --check --ignore-missing checksums.txt
@@ -144,7 +144,7 @@ go install github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
 go install -tags opencv4 github.com/gallez-tech/kvm-eye/cmd/kvm-eye@latest
 ```
 
-Replace `@latest` with `@v0.4.0` to pin this release. Go installs commands in
+Replace `@latest` with `@v0.7.0` to pin this release. Go installs commands in
 `GOBIN`, normally `$(go env GOPATH)/bin` when `GOBIN` is unset. Add that
 directory to your `PATH` and run `kvm-eye version` to check the version and
 vision support. VDO.Ninja and OCR still need their optional runtime tools.
@@ -232,7 +232,7 @@ Blank values inherit server defaults. **Use server defaults** clears advanced ov
 
 **Storage.** The default inventory is `$XDG_CONFIG_HOME/kvm-eye/machines.json`, normally `~/.config/kvm-eye/machines.json`. Set `-config /path/to/machines.json` or `KVM_EYE_CONFIG` to change it. Connection details, including private viewer URLs and tokens, live in separate mode-0600 JSON files under `machines.json.d/`. They are plaintext files protected by OS permissions. Back up the inventory and the adjacent directory together and keep both private. Edits leave blank saved fields unchanged. Changing a controller address drops its previous token. Removing a machine deletes its saved connection file. Calibration is stored separately under the machine ID.
 
-**Access.** The dashboard defaults to loopback and requires `-auth-file` when listening on other addresses. Anyone with dashboard access can configure and operate all of its machines. Use a trusted host and HTTPS for network access. Machine scoping keeps sessions separate and prevents accidental input across tabs. For uploads, select a file in the browser. Managed HTTP and MCP endpoints disable uploading arbitrary paths from the kvm-eye host.
+**Access.** The dashboard defaults to loopback and requires `-auth-file` when listening on other addresses. All accounts can see every machine. Use named roles to restrict control and configuration. Use a trusted host and HTTPS for network access. Machine scoping keeps sessions separate and prevents accidental input across tabs. For uploads, select a file in the browser. Managed HTTP and MCP endpoints disable uploading arbitrary paths from the kvm-eye host.
 
 **CLI and existing deployments.** Providing device flags or device environment variables retains the single-machine console at `/` and MCP at `/mcp`. No credentials are imported automatically. An explicit `serve -config FILE` opens the dashboard even when device variables are set. Use `-machine ID` to select one saved machine for a command. Its connection settings replace environment addresses and tokens. A standalone command opens its own connections, so use the running console for an exclusive USB camera or to share an active control reservation.
 

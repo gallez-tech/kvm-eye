@@ -48,4 +48,4 @@ release:
     The Linux amd64 vision build requires Arch Linux's matching OpenCV 5 shared libraries.
     The Linux arm64 vision build targets Ubuntu 24.04 with OpenCV 4.6 shared libraries.
     The portable nocv builds run without OpenCV and omit screen detection, correction and comparison.
-    VDO.Ninja sources require FFmpeg. Screen text tools use local Tesseract and the selected language data in all builds.
+    VDO.Ninja and experimental JetKVM WebRTC require FFmpeg. Boot and MCP text tools use local Tesseract. Optional browser OCR uses separate Tesseract.js assets.
