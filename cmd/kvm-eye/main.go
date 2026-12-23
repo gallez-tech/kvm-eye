@@ -107,7 +107,7 @@ func flags(name string) (*flag.FlagSet, *config) {
 	fs.StringVar(&c.vdoInterface, "vdo-interface", env("KVM_EYE_VDO_INTERFACE", ""), "VDO.Ninja network interface, e.g. eth0, or auto for the default route")
 	fs.StringVar(&c.jetkvm, "jetkvm", "", "JetKVM address, e.g. 192.168.1.50 (KVM_EYE_JETKVM)")
 	fs.StringVar(&c.tokenFile, "token-file", env("KVM_EYE_TOKEN_FILE", home+"/.config/kvm-eye/jetkvm.token"), "JetKVM token file (KVM_EYE_TOKEN_FILE, overridden by JETKVM_TOKEN)")
-	fs.StringVar(&c.authFile, "auth-file", env("KVM_EYE_AUTH_FILE", ""), "file with a token required by the web UI and /mcp (KVM_EYE_AUTH_FILE)")
+	fs.StringVar(&c.authFile, "auth-file", env("KVM_EYE_AUTH_FILE", ""), "private file with a bearer token or JSON accounts for the web UI and /mcp (KVM_EYE_AUTH_FILE)")
 	fs.StringVar(&c.device, "webcam", "", "optional panel camera, e.g. /dev/video0, HTTP URL, vdo:ID or none (KVM_EYE_WEBCAM, default off)")
 	// PrintDefaults includes registration-time values. Load private viewer
 	// URLs afterwards so neither help nor parse errors print them.

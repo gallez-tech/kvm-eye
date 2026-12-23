@@ -752,6 +752,9 @@ a picture (OCR, display waits and verified input) return HTTP 501 immediately.
 | `POST /api/display/read`, `POST /api/display/find`, `POST /api/display/wait/text` | OCR, literal search and text wait. Use `{}` to read the full display. HTTP 503 when OCR is unavailable. |
 | `POST /api/input/press_and_wait`, `POST /api/input/click_and_wait` | Send once and verify. HTTP 408 on timeout. Check `delivery` before acting again. |
 | `POST /api/display/wait/{change,region,stable,black,hdmi}` | JSON wait options. Returns metadata or HTTP 408 on timeout. |
+| `GET /api/access` | Account name, role, input stop and visible ATX approval. |
+| `POST /api/safety` | Administrator action `stop`, `resume`, `approve` or `deny` in the JSON `action` field. Include request `id` for decisions. |
+| `POST /api/jet/live` | Administrator only. Send `{"confirm":true}` with optional `session` cookie value for a single WebRTC takeover. Each line contains a JSON string with one base64 JPEG. Close the request to disconnect. |
 | `GET /api/boot`, `POST /api/boot`, `DELETE /api/boot` | Inspect, start or stop observation. |
 | `GET /api/events`, `GET /api/events/{id}` | Newest 100 events with optional `q` and `last=1`, or a retained JPEG. |
 | `GET /api/diagnostics/export` | Download a redacted JSON health report. |
