@@ -86,7 +86,6 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 	}
 	var started atomic.Bool
 	pc.OnTrack(func(t *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-
 		if !started.CompareAndSwap(false, true) {
 			return
 		}
@@ -94,7 +93,6 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 		_ = c.decodeTrack(ctx, t, pc)
 	})
 	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
-
 		if s == webrtc.PeerConnectionStateFailed || s == webrtc.PeerConnectionStateDisconnected {
 			cancel()
 		}
@@ -121,11 +119,15 @@ func (c *Camera) ReceiveJet(ctx context.Context, base, session string) error {
 	}
 	for {
 		var msg struct {
-			Type string
-			Data json.RawMessage
+			Type  string
+			Error json.RawMessage
+			Data  json.RawMessage
 		}
 		if err = ws.ReadJSON(&msg); err != nil {
 			return err
+		}
+		if len(msg.Error) > 0 {
+			return errors.New("JetKVM rejected session")
 		}
 		switch msg.Type {
 		case "answer":

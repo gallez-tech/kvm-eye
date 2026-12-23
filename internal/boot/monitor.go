@@ -55,6 +55,7 @@ type Monitor struct {
 	h                 Health
 	wake              chan struct{}
 	last              [32]byte
+	retryOCR          bool
 	seenBoot, sshDown bool
 	cycles            int
 	lastBoot          string
@@ -125,6 +126,7 @@ func (m *Monitor) Watch(start bool) Health {
 		m.h.Stage = "waiting for reboot"
 		m.h.Ready = false
 		m.last = [32]byte{}
+		m.retryOCR = false
 		m.seenBoot, m.sshDown, m.cycles, m.lastBoot = false, false, 0, ""
 		m.record("watch", "started", "", nil)
 		select {
@@ -276,11 +278,12 @@ func (m *Monitor) sample(parent context.Context) {
 			h.Frame = f.CapturedAt
 			hash = sha256.Sum256(f.Image)
 			m.mu.Lock()
-			changed := hash != m.last
+			changed := hash != m.last || m.retryOCR
 			if !prev.Watching && (!m.lastBackground.IsZero() && (time.Since(m.lastBackground) < time.Minute || f.Change < 0.025 && time.Since(m.lastBackground) < 5*time.Minute)) {
 				changed = false
 				f.Image = nil
 				hash = m.last
+				retry = m.retryOCR
 			}
 			m.mu.Unlock()
 			if changed && (prev.Watching || m.cfg.Path != "") && !f.Black && m.cfg.OCR != nil && m.cfg.OCR.Available {
@@ -298,16 +301,13 @@ func (m *Monitor) sample(parent context.Context) {
 		}
 	}
 	wg.Wait()
-	if retry {
-		hash = [32]byte{}
-	}
 	if parent.Err() != nil {
 		return
 	}
-	m.observe(h, text, f.Image, hash)
+	m.observe(h, text, f.Image, hash, retry)
 }
 
-func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte) {
+func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte, retry bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer m.publish()
@@ -322,13 +322,15 @@ func (m *Monitor) observe(h Health, text string, img []byte, hash [32]byte) {
 		m.record("health", "Video "+h.Video+" · Power "+h.Power+" · TCP "+h.TCP+" · SSH "+h.SSH, "", nil)
 	}
 	stage := classify(text)
-	if hash != m.last && len(img) > 0 && (h.Watching || m.cfg.Path != "") {
+	// Keep evidence even if recognition fails. Repeated failures on the
+	// same picture should not fill the archive.
+	if (hash != m.last || m.retryOCR && !retry && text != "") && len(img) > 0 && (h.Watching || m.cfg.Path != "") {
 		m.record("screen", stage, text, img)
-		if !h.Watching && hash != ([32]byte{}) {
+		if !h.Watching && !retry {
 			m.lastBackground = h.At
 		}
 	}
-	m.last = hash
+	m.last, m.retryOCR = hash, retry
 	if !h.Watching {
 		return
 	}

@@ -23,7 +23,6 @@ func TestJetVideo(t *testing.T) {
 		t.Skip("requires ffmpeg with libx264")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
-	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/webrtc/signaling/client" || r.Header.Get("Cookie") != "authToken=test" {
 			t.Error("wrong endpoint or cookie")
@@ -72,13 +71,18 @@ func TestJetVideo(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		gathered := webrtc.GatheringCompletePromise(pc)
+		// JetKVM sends its answer first and trickles the remaining candidates.
+		candidates := make(chan webrtc.ICECandidateInit, 8)
+		pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+			if candidate != nil {
+				candidates <- candidate.ToJSON()
+			}
+		})
 		if err = pc.SetLocalDescription(answer); err != nil {
 			t.Error(err)
 			return
 		}
-		<-gathered
-		payload, _ := json.Marshal(pc.LocalDescription())
+		payload, _ := json.Marshal(answer)
 		if err = ws.WriteJSON(map[string]any{"type": "answer", "data": payload}); err != nil {
 			t.Error(err)
 			return
@@ -89,6 +93,10 @@ func TestJetVideo(t *testing.T) {
 			select {
 			case <-ctx.Done():
 				return
+			case candidate := <-candidates:
+				if err = ws.WriteJSON(map[string]any{"type": "new-ice-candidate", "data": candidate}); err != nil {
+					return
+				}
 			case <-ticker.C:
 				_ = track.WriteSample(media.Sample{Data: data, Duration: 50 * time.Millisecond})
 			}

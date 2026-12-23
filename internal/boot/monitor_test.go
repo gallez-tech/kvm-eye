@@ -21,7 +21,7 @@ func testMonitor(t *testing.T, path string) *Monitor {
 func observe(m *Monitor, txt, tcp, ssh string) {
 	h := m.Status()
 	h.TCP, h.SSH = tcp, ssh
-	m.observe(h, txt, []byte(txt), sha256.Sum256([]byte(txt)))
+	m.observe(h, txt, []byte(txt), sha256.Sum256([]byte(txt)), false)
 }
 func TestEvidence(t *testing.T) {
 	m := testMonitor(t, "")
@@ -113,7 +113,7 @@ func TestWaitStopAndStaleSample(t *testing.T) {
 	old := m.Watch(true)
 	m.Watch(false)
 	m.Watch(true)
-	m.observe(old, "kernel panic", nil, [32]byte{})
+	m.observe(old, "kernel panic", nil, [32]byte{}, false)
 	if !m.Status().Watching {
 		t.Fatal("stale observation")
 	}
@@ -167,5 +167,32 @@ func TestTransientAndCompletedWatch(t *testing.T) {
 	h, err := m.Wait(t.Context(), 1)
 	if err != nil || !h.Ready || h.Session != start.Session {
 		t.Fatal(h, err)
+	}
+}
+
+func TestOCRRetryKeepsEvidence(t *testing.T) {
+	m := testMonitor(t, "")
+	m.Watch(true)
+	image := []byte("static screen")
+	hash := sha256.Sum256(image)
+	for range 3 {
+		m.observe(m.Status(), "", image, hash, true)
+	}
+	events, err := m.Events("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range events {
+		if e.Image {
+			count++
+		}
+	}
+	if count != 1 || !m.retryOCR {
+		t.Fatal("expected one image and pending retry", events)
+	}
+	m.observe(m.Status(), "GNU GRUB", image, hash, false)
+	if m.retryOCR || m.Status().Stage != "bootloader" {
+		t.Fatal(m.Status())
 	}
 }
